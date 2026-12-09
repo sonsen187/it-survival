@@ -1,0 +1,11 @@
+{
+  "name": "it-survival",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev:server": "npm -w @is/server run dev",
+    "dev:client": "npm -w @is/client run dev",
+    "typecheck": "npm -w @is/sim run typecheck && npm -w @is/protocol run typecheck && npm -w @is/server run typecheck && npm -w @is/client run typecheck"
+  }
+}

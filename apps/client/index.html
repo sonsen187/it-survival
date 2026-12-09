@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>IT Survival — M0</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="hud">
+      <div id="vignette"></div>
+      <div id="flash"></div>
+      <div id="debug"></div>
+      <div id="top">
+        <span id="zoneInfo">Vòng bo —</span>
+        <span id="aliveInfo">còn 12</span>
+      </div>
+      <div id="bottom">
+        <div id="swapInfo"><span></span><i></i></div>
+        <div id="identity">
+          <div id="emblem"></div>
+          <div id="vitals">
+            <div id="kitName"></div>
+            <div id="hpTrack"><div id="hpFill"></div><span id="hpText"></span></div>
+          </div>
+          <div id="stacks"></div>
+        </div>
+        <div id="skillbar"></div>
+      </div>
+      <div id="deadInfo">ĐÃ CHẾT — đang xem trận</div>
+    </div>
+    <div id="overlay"></div>
+    <div id="floaters"></div>
+    <div id="killfeed"></div>
+    <div id="practice">
+      <h3>Phòng tập</h3>
+      <div class="prow" id="pKits">
+        <button data-pkit="hoa_linh">Hỏa Linh</button>
+        <button data-pkit="hac_anh">Hắc Ảnh</button>
+        <button data-pkit="thiet_bich">Thiết Bích</button>
+      </div>
+      <label class="prow">Máu dummy
+        <select id="pDummyHp"><option value="1000">1000</option><option value="2000" selected>2000</option><option value="5000">5000</option></select>
+      </label>
+      <div class="prow">
+        <button id="pResetCd">Reset CD (T)</button>
+        <button id="pHeal">Hồi máu (H)</button>
+        <button id="pResetDummies">Hồi dummy (G)</button>
+      </div>
+      <div id="pStats"></div>
+      <div id="pLog"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
