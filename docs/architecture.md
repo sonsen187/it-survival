@@ -104,27 +104,30 @@ Cast local có `cid`; server trả `rejected` nếu cast không hợp lệ, clie
 
 `packages/sim/src/step.ts` — `stepMatch(state, queues, map, options?)`:
 
-1. Với mỗi player còn sống: lấy tối đa 1 input trong queue (hoặc idle), xử lý cast/attack rồi `stepPlayer`.
-2. `stepPlayer`: giảm cooldown/trạng thái, xử lý swap, chuẩn hóa di chuyển, gia tốc, collision, gán yaw, `ack`.
-3. `pickUpLoot`, `applyZone`, `stepEffects` (projectile/AoE), kiểm tra kết thúc trận.
+1. Với mỗi player còn sống: lấy tối đa 1 input trong queue (hoặc idle), xử lý cast/attack rồi `stepPlayer`; facing đòn/cast được giữ lại sau movement.
+2. `stepPlayer`: giảm cooldown/trạng thái, xử lý swap, chuẩn hóa di chuyển, gia tốc, collision, gán yaw theo hướng di chuyển, `ack`.
+3. `separatePlayers` (đẩy body khỏi chồng nhau), `pickUpLoot`, `applyZone`, `stepEffects` (projectile/AoE), `stepStatuses` (Burn/Mark/Sunder), kiểm tra kết thúc trận.
 4. `options` cho phép tắt `zone`/`loot`/`end` — dùng cho phòng tập.
 
 Chi tiết:
 
 - Không dùng physics engine; collision là AABB (`pushOut`, `moveAndCollide`, `segmentBlocked`).
-- Projectile di chuyển theo tick, dừng khi vào box hoặc trúng player.
-- Kỹ năng là data (`KITS`), validate role/archetype lúc import.
+- Projectile di chuyển theo tick và dùng swept segment, dừng khi vào box hoặc trúng player.
+- Kỹ năng là data (`KITS`), validate role/archetype lúc import; đòn thường có splash/execute/shield-bash.
+- Status data-driven: Burn stack + F detonate, Mark + basic/F bonus, Sunder +15% damage nhận; tick sau effects.
 - Zone là timeline thuần theo tick (`zoneForTick`), damage theo giây × `TICK_DT`.
 - Mọi thứ diễn ra theo tick, không phụ thuộc `Date.now`/`performance.now` (trừ bot reaction dùng tick).
 
 ## 8. Client render & cảm giác
 
 - Camera top-down cố định hướng, cao ~42, lùi ~26, fov 50; `?cam=` (DEV) chỉnh scale 0.3–2.
-- Nhân vật: GLTFLoader + `SkeletonUtils.clone`; scale theo khoảng cách xương `head`–`foot` về ~1.55m; fallback cylinder khi asset chưa tải/lỗi.
-- Animation state machine: idle/run theo tốc độ, one-shot basic/cast/hit, death clamp; mix 0.12–0.2s.
-- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, vòng telegraph, tường bão, blob shadow, camera trauma.
-- SFX: WebAudio tổng hợp (không asset), reverb IR sinh tại chỗ, compressor master, voice cap 28, dedupe, lowpass theo khoảng cách.
-- Đòn thường: ring tầm khi giữ LMB, lock `Tab`, auto-walk 4m, tracer từ hit event.
+- Nhân vật: GLTFLoader + `SkeletonUtils.clone`; một SkinnedMesh/nhân vật (body + props đã merge, 1 primitive), scale theo xương `head`–`foot` ~1.55m; fallback cylinder khi asset lỗi.
+- Animation 2 layer: lower/upper split, strafe/backpedal, additive Hit flinch; cast/basic chỉ chiếm upper body; death full-body.
+- Render batching: map box InstancedMesh, loot instanced + glow Points, tracer LineSegments, bars/shadows InstancedMesh; frustum culling bật.
+- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, vòng telegraph, status ring (Burn/Mark/Sunder), tường bão, blob shadow, camera trauma; basic VFX riêng theo kit.
+- SFX: WebAudio tổng hợp (không asset), reverb IR sinh tại chỗ, compressor master, voice cap 32, dedupe; voice ưu tiên ≥2 giữ ~8 slot, âm thanh theo khoảng cách dùng level 0–1 với gain per-voice, ambient/storm là noise loop lọc tạo khi unlock, heartbeat khi máu dưới 25%.
+- Đòn thường: ring tầm khi giữ LMB/Space, lock `Tab`, auto-walk 4m, tracer/impact riêng theo kit từ hit event.
+- Nhân vật không xoay theo chuột: movement-facing, attack/cast-facing; tooltip kỹ năng/nội tại khi hover HUD.
 
 ## 9. Luồng dữ liệu một input
 
@@ -160,4 +163,4 @@ sequenceDiagram
 - Một phòng/process, không matchmaking/sharding.
 - Không persistence, không account, không rank.
 - Client hardcode `ws://hostname:8080` (xem [deployment](deployment.md)).
-- Chưa có test tự động; xem checklist ở [development](development.md).
+- Test tự động hiện có `npm test` (sim/prediction/status); checklist tay ở [development](development.md).

@@ -27,6 +27,8 @@ export interface PlayerInput {
   acid?: number;
   /** Explicit basic attack target; falls back to the nearest visible enemy. */
   targetId?: string;
+  /** Opt-in loot interaction (kit equip). */
+  interact?: boolean;
 }
 
 export interface PlayerState {
@@ -51,6 +53,18 @@ export interface PlayerState {
   stealthTicks: number;
   stacks: number;
   stackTicks: number;
+  /** Hỏa Linh Burn stacks (max 3); refreshed by each new application. */
+  burnStacks: number;
+  /** Remaining Burn ticks before the stacks expire. */
+  burnTicks: number;
+  /** Player credited for Burn tick damage, including the final tick. */
+  burnOwner: string;
+  /** Remaining Hắc Ảnh Mark ticks; consumed by the marker's basic or Ám Sát. */
+  markTicks: number;
+  /** Assassin id that applied the current Mark. */
+  markOwner: string;
+  /** Remaining Thiết Bích Sunder ticks; amplifies all incoming damage. */
+  sunderTicks: number;
   domeTicks: number;
   domeReduction: number;
   /** Remaining channel ticks while equipping a looted kit. */
@@ -59,6 +73,8 @@ export interface PlayerState {
   swapCd: [number, number, number, number];
   alive: boolean;
   kills: number;
+  /** Total HP damage dealt this match after shield, excluding overkill and zone damage. */
+  damageDealt: number;
   /** Server-side bots never loot, per the M2 design decision. */
   isBot?: boolean;
 }
@@ -79,6 +95,10 @@ export interface EffectState {
   traveled: number;
   maxDistance: number;
   cid?: number;
+  /** Slot (0..3) of the ability that spawned the effect, for kit-specific VFX. */
+  slot?: Slot;
+  /** Caster's kit id at spawn time, for kit-specific VFX. */
+  kit?: string;
   execute?: number;
   stun: number;
   pull?: boolean;
@@ -122,6 +142,8 @@ export interface HitEvent {
   sx?: number;
   sz?: number;
   basic?: boolean;
+  /** Kit id of the damage owner at the moment of the hit. */
+  kit?: string;
 }
 
 export interface StepOptions {
@@ -135,6 +157,15 @@ export interface KillEvent {
   victim: string;
 }
 
+/** One-shot combat action broadcast to remote clients for fx/audio. */
+export interface ActionEvent {
+  owner: string;
+  kind: 'basic' | 'cast';
+  slot?: Slot;
+  x: number;
+  z: number;
+}
+
 export interface MatchState {
   tick: number;
   players: PlayerState[];
@@ -146,4 +177,6 @@ export interface MatchState {
   winner: string | null;
   hits: HitEvent[];
   kills: KillEvent[];
+  /** Successful combat actions since the last snapshot drain. */
+  actions: ActionEvent[];
 }

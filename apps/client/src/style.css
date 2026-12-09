@@ -97,6 +97,83 @@ body {
   color: #8fa3b8;
 }
 
+#prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 208px;
+  transform: translateX(-50%);
+  display: none;
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: rgba(10, 15, 22, 0.88);
+  border: 1px solid #2a3a4a;
+  color: #cfe4ff;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+#prompt.on {
+  display: block;
+}
+
+#zoneWarn {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(40, 10, 10, 0.8);
+  border: 1px solid rgba(255, 93, 93, 0.55);
+  color: #ffb3a8;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: zoneWarnPulse 1.4s ease-in-out infinite;
+}
+
+#zoneWarn.on {
+  display: block;
+}
+
+@keyframes zoneWarnPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+body.practice #zoneWarn {
+  display: none;
+}
+
+#minimap {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  width: 180px;
+  height: 180px;
+  pointer-events: none;
+  background: rgba(8, 13, 19, 0.82);
+  border: 1px solid rgba(90, 120, 150, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+body.practice #minimap {
+  display: none;
+}
+
 #bottom {
   position: absolute;
   left: 50%;
@@ -135,6 +212,12 @@ body {
 #emblem svg {
   width: 27px;
   height: 27px;
+}
+
+#emblem,
+#kitName {
+  pointer-events: auto;
+  cursor: help;
 }
 
 #vitals {
@@ -224,6 +307,12 @@ body {
   color: #dbe9f7;
   overflow: hidden;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  pointer-events: auto;
+  cursor: help;
+}
+
+.slot:hover {
+  border-color: #3d5166;
 }
 
 .slot .ic {
@@ -333,6 +422,28 @@ body {
 .slot.dead {
   opacity: 0.32;
   filter: grayscale(1);
+}
+
+#skillTip {
+  position: fixed;
+  z-index: 20;
+  display: none;
+  max-width: 280px;
+  padding: 7px 10px;
+  border: 1px solid #2a3a4a;
+  border-radius: 8px;
+  background: rgba(10, 15, 22, 0.96);
+  color: #cfe4ff;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-line;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+
+#skillTip.on {
+  display: block;
 }
 
 #swapInfo {
@@ -446,6 +557,47 @@ body {
 #overlay .dim {
   color: #5f7285;
   font-size: 11px;
+}
+
+#overlay .panel.end {
+  min-width: 460px;
+}
+
+#overlay .scoreboard {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0 6px;
+  font-size: 12px;
+}
+
+#overlay .scoreboard th,
+#overlay .scoreboard td {
+  padding: 6px 12px;
+  border-bottom: 1px solid #1c2733;
+  text-align: left;
+  white-space: nowrap;
+}
+
+#overlay .scoreboard th {
+  color: #5f7285;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+#overlay .scoreboard .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#overlay .scoreboard tr.winner td {
+  color: #ffffff;
+  background: rgba(90, 169, 255, 0.12);
+}
+
+#overlay .scoreboard tr.winner td:first-child {
+  color: #ffd27a;
 }
 
 #floaters {

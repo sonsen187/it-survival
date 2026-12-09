@@ -110,7 +110,15 @@ __practice.remotes()
 
 ## 8. Kiểm chứng
 
-Hiện **chưa có test runner**. Tối thiểu:
+Test tự động chạy bằng `node:test` qua `tsx` (deterministic, không cần mạng/server):
+
+```bash
+npm test        # tsx --test tests/*.test.ts
+```
+
+Phạm vi: loot heal/swap, timeline zone, projectile swept, prediction reconcile, damage telemetry, đòn thường (splash/execute/shield), facing, và Burn/Mark/Sunder. Thêm test mới vào `tests/*.test.ts`.
+
+Vẫn nên chạy:
 
 ```bash
 npm run typecheck

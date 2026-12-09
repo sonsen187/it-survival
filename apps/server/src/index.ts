@@ -140,6 +140,7 @@ function sendSnapshots(): void {
   const alive = match.players.filter((p) => p.alive).length;
 
   const hits = match.hits.splice(0);
+  const actions = match.actions.splice(0);
   const kills = match.kills.splice(0).map((k) => ({
     killer: k.killer,
     victim: k.victim,
@@ -158,6 +159,8 @@ function sendSnapshots(): void {
     const effects = match.effects.filter((e) => inAoi(e.x, e.z, self));
     const loot = match.loot.filter((l) => inAoi(l.x, l.z, self));
     const localHits = hits.filter((hit) => inAoi(hit.x, hit.z, self));
+    // Own actions are played locally by the sender's client, so never echo them back.
+    const localActions = actions.filter((a) => a.owner !== self.id && inAoi(a.x, a.z, self));
     send(ws, {
       t: 'snapshot',
       tick: match.tick,
@@ -169,6 +172,7 @@ function sendSnapshots(): void {
       alive,
       hits: localHits,
       kills,
+      actions: localActions,
     });
   }
   rejects = [];
@@ -180,6 +184,8 @@ function sendEnd(): void {
     id: p.id,
     name: names.get(p.id) ?? p.id,
     kills: p.kills,
+    kit: p.kit,
+    damage: Math.round(p.damageDealt),
   }));
   for (const [ws] of humans) {
     if (queued.has(ws)) continue;
@@ -317,6 +323,7 @@ wss.on('connection', (ws) => {
         attack: msg.atk === 1,
         acid: Number.isFinite(msg.ac) ? (msg.ac as number) : undefined,
         targetId: typeof msg.at === 'string' && msg.at.length <= 32 ? msg.at : undefined,
+        interact: msg.it === 1,
       });
     }
   });

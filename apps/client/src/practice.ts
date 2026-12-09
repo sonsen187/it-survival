@@ -52,6 +52,7 @@ export class Practice {
       winner: null,
       hits: [],
       kills: [],
+      actions: [],
     };
   }
 
@@ -69,6 +70,7 @@ export class Practice {
       });
       // Practice has no pickups; discard the kit a dead dummy drops.
       if (this.state.loot.length > 0) this.state.loot = [];
+      this.state.actions = [];
       this.trackDeaths();
     }
 
@@ -87,6 +89,9 @@ export class Practice {
         alive: d.alive,
         shield: d.shield,
         domeTicks: d.domeTicks,
+        burnStacks: d.burnStacks,
+        marked: d.markTicks > 0,
+        sunder: d.sunderTicks > 0,
         kit: d.kit,
       });
     }
@@ -105,6 +110,8 @@ export class Practice {
         delay: e.delay,
         owner: e.owner,
         cid: e.cid,
+        slot: e.slot,
+        kit: e.kit,
       });
     }
     return out;
@@ -127,6 +134,12 @@ export class Practice {
     p.domeReduction = 0;
     p.stacks = 0;
     p.stackTicks = 0;
+    p.burnStacks = 0;
+    p.burnTicks = 0;
+    p.burnOwner = '';
+    p.markTicks = 0;
+    p.markOwner = '';
+    p.sunderTicks = 0;
     p.swapTicks = 0;
     p.swapKit = '';
     p.swapCd = [0, 0, 0, 0];
@@ -150,6 +163,12 @@ export class Practice {
     p.swapCd = [0, 0, 0, 0];
     p.stacks = 0;
     p.stackTicks = 0;
+    p.burnStacks = 0;
+    p.burnTicks = 0;
+    p.burnOwner = '';
+    p.markTicks = 0;
+    p.markOwner = '';
+    p.sunderTicks = 0;
   }
 
   setDummyHp(hp: number): void {
@@ -213,6 +232,12 @@ export class Practice {
     d.stealthTicks = 0;
     d.stacks = 0;
     d.stackTicks = 0;
+    d.burnStacks = 0;
+    d.burnTicks = 0;
+    d.burnOwner = '';
+    d.markTicks = 0;
+    d.markOwner = '';
+    d.sunderTicks = 0;
     d.domeTicks = 0;
     d.domeReduction = 0;
     d.swapTicks = 0;

@@ -1,4 +1,12 @@
-import type { EffectState, HitEvent, LootItem, MapData, PlayerState, Vec2 } from '@is/sim';
+import type {
+  ActionEvent,
+  EffectState,
+  HitEvent,
+  LootItem,
+  MapData,
+  PlayerState,
+  Vec2,
+} from '@is/sim';
 
 export type ClientMsg =
   | { t: 'join'; name: string }
@@ -18,6 +26,8 @@ export type ClientMsg =
       ac?: number;
       /** Basic attack target id. */
       at?: string;
+      /** 1 = interact (nhặt kit) trong input này. */
+      it?: 1;
     }
   | { t: 'ping'; t0: number };
 
@@ -54,12 +64,13 @@ export type SnapshotMsg = {
   alive: number;
   hits: HitEvent[];
   kills: { killer: string | null; victim: string; killerName: string; victimName: string }[];
+  actions: ActionEvent[];
 };
 
 export type EndMsg = {
   t: 'end';
   winner: string | null;
-  stats: { id: string; name: string; kills: number }[];
+  stats: { id: string; name: string; kills: number; kit: string; damage: number }[];
 };
 
 export type ServerMsg =

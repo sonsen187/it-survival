@@ -16,32 +16,59 @@ export class Input {
   private ray = new THREE.Raycaster();
   private hit = new THREE.Vector3();
   private casts: number[] = [];
+  /** Ability slots currently held, oldest press first. */
+  private held: number[] = [];
   private respawn = false;
-  private attacking = false;
+  /** Basic attack sources are tracked separately so releasing one never cancels the other. */
+  private mouseAttack = false;
+  private keyAttack = false;
+  private interact = false;
   private lockCycle = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
-      if (SLOTS[e.code] !== undefined) this.casts.push(SLOTS[e.code]);
+      if (SLOTS[e.code] !== undefined && !e.repeat) {
+        const slot = SLOTS[e.code];
+        const i = this.held.indexOf(slot);
+        if (i >= 0) this.held.splice(i, 1);
+        this.held.push(slot);
+      }
       if (e.code === 'Enter') this.respawn = true;
-      if (e.code === 'Space') e.preventDefault();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.keyAttack = true;
+      }
+      if (e.code === 'KeyV' && !e.repeat) this.interact = true;
       if (e.code === 'Tab') {
         e.preventDefault();
         if (!e.repeat) this.lockCycle += e.shiftKey ? -1 : 1;
       }
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'Space') this.keyAttack = false;
+      const slot = SLOTS[e.code];
+      if (slot === undefined) return;
+      const i = this.held.indexOf(slot);
+      if (i < 0) return;
+      this.held.splice(i, 1);
+      this.casts.push(slot);
+    });
     window.addEventListener('blur', () => {
       this.keys.clear();
-      this.attacking = false;
+      this.held.length = 0;
+      this.casts.length = 0;
+      this.mouseAttack = false;
+      this.keyAttack = false;
+      this.interact = false;
     });
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button === 0) this.attacking = true;
+      if (e.button === 0) this.mouseAttack = true;
     });
-    window.addEventListener('pointerup', () => {
-      this.attacking = false;
+    window.addEventListener('pointerup', (e) => {
+      if (e.button === 0) this.mouseAttack = false;
     });
 
     canvas.addEventListener('pointermove', (e) => {
@@ -85,6 +112,11 @@ export class Input {
     return this.casts.shift() ?? null;
   }
 
+  /** Most recently pressed ability slot that is still held, if any. */
+  aimingSlot(): number | null {
+    return this.held.length > 0 ? this.held[this.held.length - 1] : null;
+  }
+
   /** Tab / Shift+Tab accumulator; positive cycles forward. */
   takeLockCycle(): number {
     const n = this.lockCycle;
@@ -92,13 +124,21 @@ export class Input {
     return n;
   }
 
+  /** True while either LMB or Space is held. */
   isAttacking(): boolean {
-    return this.attacking;
+    return this.mouseAttack || this.keyAttack;
   }
 
   takeRespawn(): boolean {
     const r = this.respawn;
     this.respawn = false;
     return r;
+  }
+
+  /** V accumulator: true once per press, until consumed. */
+  takeInteract(): boolean {
+    const i = this.interact;
+    this.interact = false;
+    return i;
   }
 }

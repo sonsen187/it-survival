@@ -14,12 +14,14 @@ Battle royale **top-down 3D chạy trên trình duyệt**, phong cách Liên Qu�
 - 12 slot/trận; người vào lobby được xếp ngẫu nhiên vào vòng spawn, bot tự lấp đủ 12.
 - Không có máy bay/nhảy dù: spawn trực tiếp trên mặt đất.
 - 3 kit: **Hỏa Linh** (mage), **Hắc Ảnh** (assassin), **Thiết Bích** (tank) — mỗi kit 4 kỹ năng chủ động + 1 nội tại.
-- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ chuột, tự đi vào tầm nếu địch ở rìa.
+- Trạng thái theo kit: **Bỏng** (stack + Thiên Thạch detonate), **Dấu** (đòn thường/F +25%), **Suy Yếu** (+15% damage nhận); ring màu dưới chân để nhận biết.
+- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ `LMB`/`Space`, tự đi vào tầm nếu địch ở rìa. Mỗi kit có đòn thường riêng (nổ lan / xử tử / shield bash).
+- Nhân vật xoay theo hướng di chuyển hoặc hướng đánh, không xoay theo chuột; hover skill để xem mô tả/nội tại.
 - Vòng bo theo mốc thời gian, sát thương tăng dần, sudden death.
 - Loot kit/heal; đổi kit mất 1 giây, bị đánh sẽ hủy; kit nhặt giữ cooldown của kit rơi.
 - Netcode: server 30Hz, snapshot 20Hz, client prediction + reconciliation, nội suy 100ms, AOI 72m.
 - Phòng tập local `?practice`: dummy respawn, đo DPS, reset cooldown, đổi máu dummy.
-- Nhân vật CC0 (KayKit Adventurers), animation state machine; VFX pool; SFX tổng hợp WebAudio (không có file âm thanh).
+- Nhân vật CC0 (KayKit Adventurers), 1 SkinnedMesh/nhân vật, animation 2 layer (lower/upper) + additive flinch; VFX pool; SFX tổng hợp WebAudio (không có file âm thanh), voice ưu tiên + ambient/storm theo vòng bo.
 - Bảo mật cơ bản: input budget, rate limit, `maxPayload`, lọc AOI, sanitize tên, debug chỉ bật ở DEV.
 
 ## Chạy nhanh
@@ -58,9 +60,11 @@ npm -w @is/server start           # tsx src/index.ts, PORT mặc định 8080
 |---|---|
 | `W A S D` hoặc phím mũi tên | Di chuyển |
 | Chuột | Ngắm (chiếu xuống mặt đất) |
-| Giữ `LMB` | Đòn thường: hiện vòng tầm, tự target, tự đi vào tầm |
-| `Q` `E` `R` `F` | 4 kỹ năng của kit |
+| Giữ `LMB` hoặc `Space` | Đòn thường: hiện vòng tầm, tự target, tự đi vào tầm (hai phím độc lập) |
+| `Q` `E` `R` `F` | 4 kỹ năng của kit (giữ để xem tầm, thả để dùng) |
 | `Tab` / `Shift+Tab` | Khóa mục tiêu kế tiếp / trước đó (chỉ ảnh hưởng đòn thường) |
+| `V` | Nhặt kit gần đó (trong 1.2m, không đang đổi kit) |
+| Hover slot / tên kit | Xem mô tả kỹ năng và nội tại |
 | `M` | Bật/tắt âm thanh |
 | `F3` | Ẩn/hiện debug HUD |
 | `T` / `H` / `G` | Trong phòng tập: reset cooldown / hồi máu / hồi dummy |
@@ -81,7 +85,7 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 | Mô phỏng | TypeScript thuần, tick 30Hz, collision AABB tự viết |
 | Giao thức | JSON qua WebSocket |
 | Nhân vật | glTF (GLTFLoader + SkeletonUtils), KayKit CC0 |
-| Âm thanh | WebAudio tổng hợp, không asset |
+| Âm thanh | WebAudio tổng hợp, không asset; voice cap 32, ưu tiên giọng, ambient/storm theo vòng bo |
 | UI | HTML/CSS + SVG icon tự vẽ |
 
 ## Cấu trúc repo
@@ -111,15 +115,17 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 | `npm -w @is/client run build` | Build static client vào `apps/client/dist` |
 | `npm -w @is/server start` | Chạy server không watch |
 | `npm -w @is/server run dev` | Alias `tsx watch` |
+| `npm run optimize:models` | Strip GLB xuống 13 clip, merge SkinnedMesh, resample animation |
+| `npm test` | Test sim: loot/swap, zone, projectile, reconcile, telemetry |
 
-Không có test runner tự động; kiểm tra hiện tại là typecheck + build + checklist tay (xem [docs/development.md](docs/development.md)).
+Kiểm tra tự động: `npm test` + `npm run typecheck` + build; checklist tay xem [docs/development.md](docs/development.md).
 
 ## Hiệu năng & asset
 
-- Bundle client: ~642 KB JS (≈175 KB gzip) + ~7.6 KB CSS (≈2.3 KB gzip).
-- Model nhân vật: ~10.8 MB cho 3 file GLB (mỗi file ~3.6 MB, chứa ~76 animation clip; game dùng 10 clip).
-- Tổng first load thực tế ~11 MB — **vượt mục tiêu ≤8 MB**; hướng tối ưu: strip bớt clip, nén texture/geometry.
-- Mục tiêu 60fps trên GPU tích hợp; cảnh thường ~60 draw call, ~20k triangle.
+- Bundle client: ~690 KB JS (≈186 KB gzip) + ~9.8 KB CSS (≈2.7 KB gzip).
+- Model nhân vật: ~2.3 MiB cho 3 file GLB (mỗi file ~0.75–0.87 MB, 13 clip, 1 mesh/1 primitive).
+- Tổng first load thực tế ~3.2 MB (chưa nén), vẫn nằm dưới mục tiêu ≤8 MB.
+- Mục tiêu 60fps trên GPU tích hợp; practice 4 nhân vật ~18–22 draw call, ~30k triangle (F3); 12 người ước tính ~40–50 draw call, ~90k triangle.
 - Server: 30 tick/s, 20 snapshot/s, 12 entity/trận, một phòng/process.
 
 ## Tài liệu
@@ -138,12 +144,10 @@ Không có test runner tự động; kiểm tra hiện tại là typecheck + bui
 - Một phòng/process, không matchmaking, không lưu dữ liệu, không tài khoản.
 - Client hardcode `ws://<hostname>:8080`; deploy HTTPS cần sửa URL/proxy (xem docs/deployment.md).
 - Không có lag-compensation rewind; server dùng vị trí hiện tại, bù bằng AOI ngắn và auto-target.
-- Chưa có bộ test tự động.
 - Code chưa chọn giấy phép; asset nhân vật là CC0 (xem docs/credits.md).
 
 ## Roadmap gần
 
 1. Deploy thử (static client + server, wss).
-2. Strip/nén GLB để giảm first load.
-3. Thêm kit/bản đồ, cân bằng số liệu.
-4. Nếu làm rank/kinh tế: tài khoản, kết quả server-side, replay/anti-cheat heuristics.
+2. Thêm kit/bản đồ, cân bằng số liệu.
+3. Nếu làm rank/kinh tế: tài khoản, kết quả server-side, replay/anti-cheat heuristics.

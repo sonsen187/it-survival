@@ -51,12 +51,15 @@ Nguồn sự thật: `packages/protocol/src/index.ts`. Mọi thay đổi phải 
   ac?: number;      // attack cid
   atk?: number;     // 1 = đang giữ đòn thường
   at?: string;      // id mục tiêu đòn thường (lock)
+  it?: 1;           // 1 = interact (nhặt kit) trong input này
 }
 ```
 
 - `mx/mz` bị server chuẩn hóa/giới hạn; client không gửi vị trí.
+- `ax/az` vẫn dùng cho preview/local facing và fallback cast; **server không dùng để xoay nhân vật** (facing theo movement/attack).
 - `cx/cz` được server kẹp theo tầm kỹ năng (`tryCast`).
 - `at` chỉ là **gợi ý**; server kiểm tra target còn sống, trong tầm basic + LoS; nếu không hợp lệ sẽ tự chọn mục tiêu gần nhất.
+- `it` là hành động một lần (không giữ): chỉ nhặt kit khi đang đứng trong 1.2m và không trong lúc đổi kit (`swapTicks === 0`). Heal vẫn tự động nhặt khi thiếu máu.
 - Input không finite hoặc sai kiểu bị bỏ.
 
 ### `ping`
@@ -122,14 +125,16 @@ Gửi cho người tham gia khi trận bắt đầu.
     killerName: string;
     victimName: string;
   }[];
+  actions: ActionEvent[];      // hành động của người khác trong AOI
 }
 ```
 
 - `players` luôn chứa chính người nhận; người khác chỉ khi trong **72m** và không stealth.
 - `effects`, `loot`, `hits` lọc theo 72m quanh người nhận.
 - `kills`, `zone`, `alive` là global (kill feed toàn trận).
-- `hits`: damage ≥ 5; hit đòn thường có thêm `sx/sz/basic` để client vẽ tracer.
+- `hits`: damage ≥ 5; hit đòn thường có thêm `sx/sz/basic` để client vẽ tracer; mọi hit có chủ sở hữu (đòn thường, chiêu, splash) mang thêm `kit` của người gây damage.
 - `rejected`: để client xóa effect dự đoán theo `cid`.
+- `actions`: server xóa hàng đợi mỗi snapshot; chỉ gửi hành động của người **khác** trong 72m (hành động của chính người nhận đã được client tự phát).
 
 ### `end`
 
@@ -137,7 +142,13 @@ Gửi cho người tham gia khi trận bắt đầu.
 {
   t: 'end';
   winner: string | null;
-  stats: { id: string; name: string; kills: number }[];
+  stats: {
+    id: string;
+    name: string;
+    kills: number;
+    kit: string;      // id kit cuối trận
+    damage: number;   // sát thương lên máu đã gây (đã trừ khiên, không tính damage vùng)
+  }[];
 }
 ```
 
@@ -167,6 +178,9 @@ Gửi cho người tham gia khi trận bắt đầu.
 | `rootTicks, stunTicks` | khống chế |
 | `stealthTicks` | tàng hình |
 | `stacks, stackTicks` | stack nội tại tank |
+| `burnStacks, burnTicks, burnOwner` | Bỏng: số stack (0–3), tick còn lại, id người nhận credit damage tick |
+| `markTicks, markOwner` | Dấu: tick còn lại và id assassin đã gây Dấu |
+| `sunderTicks` | Suy Yếu: tick còn lại, mục tiêu nhận +15% damage |
 | `domeTicks, domeReduction` | dome giảm damage |
 | `swapTicks, swapKit, swapCd` | đang đổi kit |
 | `alive, kills` | trạng thái / số kill |
@@ -187,6 +201,8 @@ Gửi cho người tham gia khi trận bắt đầu.
 | `root` | giây root |
 | `traveled, maxDistance` | projectile đã đi / tầm |
 | `cid?` | cid dự đoán |
+| `slot?` | slot 0..3 của chiêu tạo ra effect (VFX theo kit) |
+| `kit?` | kit của người cast lúc tạo effect (VFX theo kit) |
 | `execute?` | ngưỡng HP để double damage |
 | `stun` | giây stun |
 | `pull?` | kéo mục tiêu |
@@ -204,8 +220,22 @@ Gửi cho người tham gia khi trận bắt đầu.
   x: number; z: number; amount: number;
   sx?: number; sz?: number;   // vị trí nguồn khi đòn thường trúng
   basic?: boolean;
+  kit?: string;               // id kit của người gây damage lúc trúng
 }
 ```
+
+### `ActionEvent`
+
+```ts
+{
+  owner: string;              // id người thực hiện
+  kind: 'basic' | 'cast';     // đòn thường | kỹ năng
+  slot?: Slot;                // 0..3, chỉ có khi kind = 'cast'
+  x: number; z: number;       // vị trí lúc thực hiện
+}
+```
+
+- Dùng để client phát animation và SFX cho hành động của người khác; `kind: 'basic'` gồm cả đòn trượt.
 
 ## 5. Ví dụ
 
@@ -221,12 +251,13 @@ Snapshot rút gọn:
 {
   "t":"snapshot","tick":812,
   "players":[{"id":"p3","x":10,"z":4,"hp":900,"maxHp":1000,"ack":412,"kit":"hoa_linh","cd":[0,0,120,0],"atkCd":0,"alive":true,"kills":1}],
-  "effects":[{"id":42,"kind":"projectile","owner":"p3","x":11,"z":4.5,"vx":18,"vz":0,"radius":0.4,"damage":60,"ttl":20,"delay":0,"root":0,"traveled":2,"maxDistance":8,"stun":0,"cid":55}],
+  "effects":[{"id":42,"kind":"projectile","owner":"p3","x":11,"z":4.5,"vx":18,"vz":0,"radius":0.4,"damage":60,"ttl":20,"delay":0,"root":0,"traveled":2,"maxDistance":8,"cid":55,"slot":0,"kit":"hoa_linh","stun":0}],
   "loot":[],"rejected":[],
   "zone":{"radius":100,"damage":3,"nextAt":84},
   "alive":9,
-  "hits":[{"x":12,"z":3,"amount":60,"sx":10,"sz":4,"basic":true}],
-  "kills":[]
+  "hits":[{"x":12,"z":3,"amount":60,"sx":10,"sz":4,"basic":true,"kit":"hoa_linh"}],
+  "kills":[],
+  "actions":[]
 }
 ```
 

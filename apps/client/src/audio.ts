@@ -1,6 +1,7 @@
 /**
  * Procedural SFX: no audio assets. Layered synthesis, generated reverb IR,
- * compressor on the master bus, voice cap and duplicate guard.
+ * compressor on the master bus, a voice cap with a priority reserve,
+ * per-voice distance attenuation, and continuous ambient/storm noise beds.
  */
 interface ToneOpts {
   from: number;
@@ -12,6 +13,8 @@ interface ToneOpts {
   lowpass?: number;
   verb?: number;
   delay?: number;
+  level?: number;
+  priority?: number;
 }
 
 interface NoiseOpts {
@@ -24,17 +27,27 @@ interface NoiseOpts {
   pan?: number;
   lowpass?: number;
   verb?: number;
+  level?: number;
+  priority?: number;
 }
+
+const AMBIENT_SCALE = 0.04;
+const STORM_SCALE = 0.07;
 
 export class Sfx {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private verbIn: GainNode | null = null;
   private noise: AudioBuffer | null = null;
+  private ambGain: GainNode | null = null;
+  private stormGain: GainNode | null = null;
+  private ambientLevel = 0;
+  private stormLevel = 0;
   private muted = false;
   private voices = 0;
   private last = new Map<string, number>();
-  private readonly maxVoices = 28;
+  private readonly maxVoices = 32;
+  private readonly voiceReserve = 8;
 
   unlock(): void {
     if (!this.ctx) {
@@ -76,6 +89,33 @@ export class Sfx {
       const nd = nb.getChannelData(0);
       for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
       this.noise = nb;
+
+      // Continuous low beds, both silent until setAmbient/setStorm.
+      const ambSrc = ctx.createBufferSource();
+      ambSrc.buffer = nb;
+      ambSrc.loop = true;
+      const ambFilter = ctx.createBiquadFilter();
+      ambFilter.type = 'lowpass';
+      ambFilter.frequency.value = 520;
+      ambFilter.Q.value = 0.5;
+      const ambGain = ctx.createGain();
+      ambGain.gain.value = this.ambientLevel * AMBIENT_SCALE;
+      ambSrc.connect(ambFilter).connect(ambGain).connect(master);
+      ambSrc.start();
+      this.ambGain = ambGain;
+
+      const stormSrc = ctx.createBufferSource();
+      stormSrc.buffer = nb;
+      stormSrc.loop = true;
+      const stormFilter = ctx.createBiquadFilter();
+      stormFilter.type = 'lowpass';
+      stormFilter.frequency.value = 180;
+      stormFilter.Q.value = 1.1;
+      const stormGain = ctx.createGain();
+      stormGain.gain.value = this.stormLevel * STORM_SCALE;
+      stormSrc.connect(stormFilter).connect(stormGain).connect(master);
+      stormSrc.start();
+      this.stormGain = stormGain;
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
   }
@@ -92,38 +132,69 @@ export class Sfx {
     return this.muted;
   }
 
-  private claim(): boolean {
-    return !!this.ctx && !!this.master && !this.muted && this.voices < this.maxVoices;
+  /** 0..1 bed level. Safe before unlock: stored and applied on unlock. */
+  setAmbient(level: number): void {
+    this.ambientLevel = Math.max(0, Math.min(1, level));
+    this.applyBed(this.ambGain, this.ambientLevel * AMBIENT_SCALE);
+  }
+
+  /** 0..1 bed level. Safe before unlock: stored and applied on unlock. */
+  setStorm(level: number): void {
+    this.stormLevel = Math.max(0, Math.min(1, level));
+    this.applyBed(this.stormGain, this.stormLevel * STORM_SCALE);
+  }
+
+  private applyBed(node: GainNode | null, value: number): void {
+    if (!node || !this.ctx) return;
+    node.gain.setTargetAtTime(value, this.ctx.currentTime, 0.35);
+  }
+
+  /** priority >= 2 may use every voice; 0/1 leave the reserve free. */
+  private claim(priority = 1): boolean {
+    if (!this.ctx || !this.master || this.muted) return false;
+    const cap = priority >= 2 ? this.maxVoices : this.maxVoices - this.voiceReserve;
+    return this.voices < cap;
   }
 
   private release(): void {
     this.voices = Math.max(0, this.voices - 1);
   }
 
-  private gate(name: string, ms: number): boolean {
-    if (!this.claim()) return false;
+  private gate(name: string, ms: number, priority = 1): boolean {
+    if (!this.claim(priority)) return false;
     const now = performance.now();
     if (now - (this.last.get(name) ?? -1e9) < ms) return false;
     this.last.set(name, now);
     return true;
   }
 
-  private out(node: AudioNode, pan: number, verb: number): void {
+  private out(node: AudioNode, pan: number, verb: number, level = 1): void {
     const ctx = this.ctx!;
     const p = ctx.createStereoPanner();
     p.pan.value = Math.max(-1, Math.min(1, pan));
     node.connect(p);
-    p.connect(this.master!);
+
+    let tail: AudioNode = p;
+    const l = Math.max(0, Math.min(1, level));
+    if (l < 0.999) {
+      const g = ctx.createGain();
+      g.gain.value = l;
+      p.connect(g);
+      tail = g;
+    }
+    tail.connect(this.master!);
+
     if (verb > 0.001 && this.verbIn) {
       const send = ctx.createGain();
       send.gain.value = Math.min(1, verb);
-      p.connect(send);
+      tail.connect(send);
       send.connect(this.verbIn);
     }
   }
 
   private tone(o: ToneOpts): void {
-    if (!this.claim()) return;
+    const level = Math.max(0, Math.min(1, o.level ?? 1));
+    if (level <= 0.01 || !this.claim(o.priority ?? 1)) return;
     const ctx = this.ctx!;
     const t0 = ctx.currentTime + (o.delay ?? 0);
 
@@ -146,7 +217,7 @@ export class Sfx {
       tail.connect(lp);
       tail = lp;
     }
-    this.out(tail, o.pan ?? 0, o.verb ?? 0.04);
+    this.out(tail, o.pan ?? 0, o.verb ?? 0.04, level);
 
     this.voices++;
     osc.onended = () => this.release();
@@ -155,7 +226,8 @@ export class Sfx {
   }
 
   private noiseBurst(o: NoiseOpts): void {
-    if (!this.claim() || !this.noise) return;
+    const level = Math.max(0, Math.min(1, o.level ?? 1));
+    if (level <= 0.01 || !this.noise || !this.claim(o.priority ?? 1)) return;
     const ctx = this.ctx!;
     const t0 = ctx.currentTime;
 
@@ -184,7 +256,7 @@ export class Sfx {
       tail = lp;
     }
     tail.connect(g);
-    this.out(g, o.pan ?? 0, o.verb ?? 0.05);
+    this.out(g, o.pan ?? 0, o.verb ?? 0.05, level);
 
     this.voices++;
     src.onended = () => this.release();
@@ -192,9 +264,10 @@ export class Sfx {
     src.stop(t0 + o.dur + 0.02);
   }
 
-  basic(kind: 'projectile' | 'melee', pan = 0): void {
+  basic(kind: 'projectile' | 'melee', pan = 0, level = 1, priority = 2): void {
+    if (level <= 0.01) return;
     if (kind === 'melee') {
-      if (!this.gate('melee', 40)) return;
+      if (!this.gate('melee', 40, priority)) return;
       this.noiseBurst({
         dur: 0.16,
         type: 'bandpass',
@@ -204,10 +277,12 @@ export class Sfx {
         gain: 0.22,
         pan,
         verb: 0.06,
+        level,
+        priority,
       });
-      this.tone({ from: 320, to: 110, dur: 0.08, type: 'sine', gain: 0.08, pan });
+      this.tone({ from: 320, to: 110, dur: 0.08, type: 'sine', gain: 0.08, pan, level, priority });
     } else {
-      if (!this.gate('shoot', 40)) return;
+      if (!this.gate('shoot', 40, priority)) return;
       this.tone({
         from: 1250,
         to: 260,
@@ -216,24 +291,74 @@ export class Sfx {
         gain: 0.09,
         pan,
         verb: 0.05,
+        level,
+        priority,
       });
-      this.noiseBurst({ dur: 0.04, type: 'highpass', freq: 2400, gain: 0.09, pan });
+      this.noiseBurst({ dur: 0.04, type: 'highpass', freq: 2400, gain: 0.09, pan, level, priority });
     }
   }
 
-  cast(slot: number): void {
-    if (!this.gate(`cast${slot}`, 60)) return;
+  cast(slot: number, pan = 0, level = 1, priority = 2): void {
+    if (level <= 0.01 || !this.gate(`cast${slot}`, 60, priority)) return;
     switch (slot) {
       case 0:
-        this.tone({ from: 780, to: 160, dur: 0.2, type: 'sawtooth', gain: 0.16, verb: 0.12 });
-        this.noiseBurst({ dur: 0.12, freq: 700, sweepTo: 300, gain: 0.1, verb: 0.1 });
+        this.tone({
+          from: 780,
+          to: 160,
+          dur: 0.2,
+          type: 'sawtooth',
+          gain: 0.16,
+          pan,
+          verb: 0.12,
+          level,
+          priority,
+        });
+        this.noiseBurst({
+          dur: 0.12,
+          freq: 700,
+          sweepTo: 300,
+          gain: 0.1,
+          pan,
+          verb: 0.1,
+          level,
+          priority,
+        });
         break;
       case 1:
-        this.tone({ from: 200, to: 620, dur: 0.26, type: 'sine', gain: 0.14, verb: 0.2 });
-        this.noiseBurst({ dur: 0.2, freq: 500, sweepTo: 1400, gain: 0.08, verb: 0.15 });
+        this.tone({
+          from: 200,
+          to: 620,
+          dur: 0.26,
+          type: 'sine',
+          gain: 0.14,
+          pan,
+          verb: 0.2,
+          level,
+          priority,
+        });
+        this.noiseBurst({
+          dur: 0.2,
+          freq: 500,
+          sweepTo: 1400,
+          gain: 0.08,
+          pan,
+          verb: 0.15,
+          level,
+          priority,
+        });
         break;
       case 2:
-        this.tone({ from: 320, to: 760, dur: 0.18, type: 'triangle', gain: 0.14, verb: 0.22 });
+        this.tone({
+          from: 320,
+          to: 760,
+          dur: 0.18,
+          type: 'triangle',
+          gain: 0.14,
+          pan,
+          verb: 0.22,
+          level,
+          priority,
+        });
         this.tone({
           from: 1400,
           to: 1800,
@@ -241,19 +366,44 @@ export class Sfx {
           type: 'sine',
           gain: 0.05,
           delay: 0.03,
+          pan,
           verb: 0.25,
+          level,
+          priority,
         });
         break;
       default:
-        this.tone({ from: 90, to: 38, dur: 0.9, type: 'sine', gain: 0.28, verb: 0.35 });
-        this.noiseBurst({ dur: 0.6, type: 'lowpass', freq: 700, q: 0.7, gain: 0.16, verb: 0.3 });
+        this.tone({
+          from: 90,
+          to: 38,
+          dur: 0.9,
+          type: 'sine',
+          gain: 0.28,
+          pan,
+          verb: 0.35,
+          level,
+          priority,
+        });
+        this.noiseBurst({
+          dur: 0.6,
+          type: 'lowpass',
+          freq: 700,
+          q: 0.7,
+          gain: 0.16,
+          pan,
+          verb: 0.3,
+          level,
+          priority,
+        });
         break;
     }
   }
 
   hit(pan = 0, level = 1): void {
     const l = Math.max(0, Math.min(1, level));
-    if (l < 0.04 || !this.gate('hit', 28)) return;
+    if (l < 0.04) return;
+    const priority = l > 0.55 ? 1 : 0;
+    if (!this.gate('hit', 28, priority)) return;
     const lp = 900 + 14000 * l;
 
     this.noiseBurst({
@@ -264,8 +414,9 @@ export class Sfx {
       gain: 0.14 * l,
       pan,
       lowpass: lp,
+      priority,
     });
-    this.tone({ from: 165, to: 58, dur: 0.12, type: 'sine', gain: 0.17 * l, pan, lowpass: lp });
+    this.tone({ from: 165, to: 58, dur: 0.12, type: 'sine', gain: 0.17 * l, pan, lowpass: lp, priority });
     this.noiseBurst({
       dur: 0.08,
       freq: 950,
@@ -274,18 +425,19 @@ export class Sfx {
       pan,
       verb: 0.05,
       lowpass: lp,
+      priority,
     });
   }
 
   kill(): void {
-    if (!this.gate('kill', 250)) return;
-    this.tone({ from: 190, to: 48, dur: 0.5, type: 'sawtooth', gain: 0.2, verb: 0.3 });
-    this.noiseBurst({ dur: 0.28, freq: 480, q: 0.8, gain: 0.16, verb: 0.35 });
+    if (!this.gate('kill', 250, 2)) return;
+    this.tone({ from: 190, to: 48, dur: 0.5, type: 'sawtooth', gain: 0.2, verb: 0.3, priority: 2 });
+    this.noiseBurst({ dur: 0.28, freq: 480, q: 0.8, gain: 0.16, verb: 0.35, priority: 2 });
   }
 
-  pickup(): void {
-    if (!this.gate('pickup', 150)) return;
-    this.tone({ from: 640, to: 920, dur: 0.08, type: 'triangle', gain: 0.16, verb: 0.12 });
+  pickup(pan = 0, level = 1): void {
+    if (level <= 0.01 || !this.gate('pickup', 150, 1)) return;
+    this.tone({ from: 640, to: 920, dur: 0.08, type: 'triangle', gain: 0.16, pan, verb: 0.12, level, priority: 1 });
     this.tone({
       from: 960,
       to: 1280,
@@ -293,31 +445,135 @@ export class Sfx {
       type: 'triangle',
       gain: 0.12,
       delay: 0.08,
+      pan,
       verb: 0.16,
+      level,
+      priority: 1,
     });
   }
 
   death(): void {
-    if (!this.gate('death', 400)) return;
-    this.tone({ from: 140, to: 40, dur: 0.85, type: 'sine', gain: 0.28, verb: 0.4 });
-    this.noiseBurst({ dur: 0.6, type: 'lowpass', freq: 380, q: 0.6, gain: 0.18, verb: 0.35 });
+    if (!this.gate('death', 400, 2)) return;
+    this.tone({ from: 140, to: 40, dur: 0.85, type: 'sine', gain: 0.28, verb: 0.4, priority: 2 });
+    this.noiseBurst({ dur: 0.6, type: 'lowpass', freq: 380, q: 0.6, gain: 0.18, verb: 0.35, priority: 2 });
   }
 
   zone(): void {
-    if (!this.gate('zone', 300)) return;
-    this.tone({ from: 880, to: 880, dur: 0.1, type: 'square', gain: 0.09, verb: 0.25 });
-    this.tone({ from: 660, to: 660, dur: 0.1, type: 'square', gain: 0.09, delay: 0.14, verb: 0.25 });
+    if (!this.gate('zone', 300, 1)) return;
+    this.tone({ from: 880, to: 880, dur: 0.1, type: 'square', gain: 0.09, verb: 0.25, priority: 1 });
+    this.tone({ from: 660, to: 660, dur: 0.1, type: 'square', gain: 0.09, delay: 0.14, verb: 0.25, priority: 1 });
   }
 
   ui(): void {
-    if (!this.gate('ui', 50)) return;
-    this.tone({ from: 620, to: 560, dur: 0.035, type: 'square', gain: 0.07, verb: 0.02 });
+    if (!this.gate('ui', 50, 1)) return;
+    this.tone({ from: 620, to: 560, dur: 0.035, type: 'square', gain: 0.07, verb: 0.02, priority: 1 });
   }
 
   start(): void {
-    if (!this.gate('start', 1000)) return;
-    this.tone({ from: 220, to: 220, dur: 0.5, type: 'sine', gain: 0.1, verb: 0.3 });
-    this.tone({ from: 330, to: 330, dur: 0.5, type: 'sine', gain: 0.08, delay: 0.06, verb: 0.3 });
-    this.tone({ from: 440, to: 440, dur: 0.55, type: 'sine', gain: 0.07, delay: 0.12, verb: 0.35 });
+    if (!this.gate('start', 1000, 2)) return;
+    this.tone({ from: 220, to: 220, dur: 0.5, type: 'sine', gain: 0.1, verb: 0.3, priority: 2 });
+    this.tone({ from: 330, to: 330, dur: 0.5, type: 'sine', gain: 0.08, delay: 0.06, verb: 0.3, priority: 2 });
+    this.tone({ from: 440, to: 440, dur: 0.55, type: 'sine', gain: 0.07, delay: 0.12, verb: 0.35, priority: 2 });
+  }
+
+  /** Two low soft thumps. */
+  heartbeat(): void {
+    if (!this.gate('heartbeat', 700, 2)) return;
+    this.tone({
+      from: 64,
+      to: 40,
+      dur: 0.16,
+      type: 'sine',
+      gain: 0.22,
+      lowpass: 170,
+      verb: 0.06,
+      priority: 2,
+    });
+    this.tone({
+      from: 58,
+      to: 36,
+      dur: 0.2,
+      type: 'sine',
+      gain: 0.15,
+      delay: 0.22,
+      lowpass: 150,
+      verb: 0.08,
+      priority: 2,
+    });
+  }
+
+  /** Very short lowpassed noise tick; level is distance attenuation. */
+  footstep(level = 1): void {
+    const l = Math.max(0, Math.min(1, level));
+    if (l <= 0.01 || !this.gate('step', 260, 0)) return;
+    this.noiseBurst({
+      dur: 0.035,
+      type: 'lowpass',
+      freq: 760,
+      q: 0.7,
+      gain: 0.07,
+      verb: 0.02,
+      level: l,
+      priority: 0,
+    });
+  }
+
+  /** Rising two-tone chime. */
+  heal(): void {
+    if (!this.gate('heal', 200, 1)) return;
+    this.tone({ from: 520, to: 660, dur: 0.12, type: 'triangle', gain: 0.12, verb: 0.22, priority: 1 });
+    this.tone({
+      from: 780,
+      to: 1040,
+      dur: 0.2,
+      type: 'sine',
+      gain: 0.1,
+      delay: 0.1,
+      verb: 0.28,
+      priority: 1,
+    });
+  }
+
+  /** Short confirming two-tone. */
+  swapDone(): void {
+    if (!this.gate('swap', 120, 1)) return;
+    this.tone({ from: 600, to: 640, dur: 0.06, type: 'triangle', gain: 0.07, verb: 0.05, priority: 1 });
+    this.tone({
+      from: 860,
+      to: 920,
+      dur: 0.09,
+      type: 'triangle',
+      gain: 0.06,
+      delay: 0.06,
+      verb: 0.08,
+      priority: 1,
+    });
+  }
+
+  /** Bright C-major arpeggio with an octave shimmer. */
+  victory(): void {
+    if (!this.gate('victory', 1500, 2)) return;
+    const notes = [523.25, 659.25, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      this.tone({
+        from: notes[i],
+        to: notes[i] * 1.003,
+        dur: 0.35,
+        type: 'triangle',
+        gain: 0.12 - i * 0.01,
+        delay: i * 0.09,
+        verb: 0.3,
+        priority: 2,
+      });
+    }
+    this.tone({ from: 1046.5, to: 1046.5, dur: 0.5, type: 'sine', gain: 0.05, delay: 0.18, verb: 0.35, priority: 2 });
+  }
+
+  /** Low descending three-tone. */
+  defeat(): void {
+    if (!this.gate('defeat', 1500, 2)) return;
+    this.tone({ from: 196, to: 174, dur: 0.4, type: 'triangle', gain: 0.14, verb: 0.3, priority: 2 });
+    this.tone({ from: 147, to: 131, dur: 0.45, type: 'triangle', gain: 0.12, delay: 0.22, verb: 0.32, priority: 2 });
+    this.tone({ from: 98, to: 65, dur: 0.8, type: 'sine', gain: 0.16, delay: 0.44, verb: 0.4, priority: 2 });
   }
 }

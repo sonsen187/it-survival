@@ -23,6 +23,9 @@ export interface Pose {
   alive: boolean;
   shield: number;
   domeTicks: number;
+  burnStacks: number;
+  marked: boolean;
+  sunder: boolean;
   kit: string;
 }
 
@@ -35,6 +38,8 @@ export interface EffectPose {
   delay: number;
   owner: string;
   cid?: number;
+  slot?: number;
+  kit?: string;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -64,6 +69,7 @@ export class Prediction {
     winner: null,
     hits: [],
     kills: [],
+    actions: [],
   };
   private pendingCasts: { seq: number; slot: number }[] = [];
   private pendingBasics: number[] = [];
@@ -94,6 +100,12 @@ export class Prediction {
       stealthTicks: 0,
       stacks: 0,
       stackTicks: 0,
+      burnStacks: 0,
+      burnTicks: 0,
+      burnOwner: '',
+      markTicks: 0,
+      markOwner: '',
+      sunderTicks: 0,
       domeTicks: 0,
       domeReduction: 0,
       swapTicks: 0,
@@ -101,6 +113,7 @@ export class Prediction {
       swapCd: [0, 0, 0, 0],
       alive: true,
       kills: 0,
+      damageDealt: 0,
     };
     this.prevX = spawn.x;
     this.prevZ = spawn.z;
@@ -114,9 +127,12 @@ export class Prediction {
 
     this.fx.tick++;
     this.fx.players = [this.state];
-    if (input.cast) this.predictCast(input);
+    this.fx.actions = [];
+    const castOk = input.cast ? this.predictCast(input) : false;
 
+    let basic = false;
     if (input.attack && tryBasicAttack(this.fx, this.state, input, this.map)) {
+      basic = true;
       this.swung = true;
       if (input.acid !== undefined) {
         this.recentCids.set(input.acid, performance.now() + 3000);
@@ -124,7 +140,16 @@ export class Prediction {
       }
     }
 
+    let facing: number | undefined;
+    if (basic && input.targetId !== undefined) {
+      // No remote target locally; aim matches the server-side target facing.
+      facing = Math.atan2(input.aimX, input.aimZ);
+    } else if (castOk || basic) {
+      facing = this.state.yaw;
+    }
+
     stepPlayer(this.state, input, this.map, TICK_DT);
+    if (facing !== undefined) this.state.yaw = facing;
     this.pending.push(input);
     if (this.pending.length > 120) this.pending.shift();
 
@@ -153,12 +178,12 @@ export class Prediction {
   }
 
   /** Runs the same cast code locally so VFX and cooldown are immediate. */
-  private predictCast(input: PlayerInput): void {
+  private predictCast(input: PlayerInput): boolean {
     const cast = input.cast;
-    if (!cast) return;
+    if (!cast) return false;
 
     const before = this.fx.effects.length;
-    if (!tryCast(this.fx, this.state, cast, this.map)) return;
+    if (!tryCast(this.fx, this.state, cast, this.map)) return false;
 
     this.pendingCasts.push({ seq: input.seq, slot: cast.slot });
     if (cast.cid !== undefined) this.recentCids.set(cast.cid, performance.now() + 3000);
@@ -166,6 +191,7 @@ export class Prediction {
       const eff = this.fx.effects[this.fx.effects.length - 1];
       if (eff) this.cidToEffect.set(cast.cid, eff.id);
     }
+    return true;
   }
 
   /** Server refused the cast: drop the ghost before it flies anywhere. */
@@ -188,6 +214,8 @@ export class Prediction {
         delay: e.delay,
         owner: this.state.id,
         cid: e.cid,
+        slot: e.slot,
+        kit: e.kit,
       });
     }
     return out;
@@ -251,6 +279,9 @@ export class Prediction {
       alive: s.alive,
       shield: s.shield,
       domeTicks: s.domeTicks,
+      burnStacks: s.burnStacks,
+      marked: s.markTicks > 0,
+      sunder: s.sunderTicks > 0,
       kit: s.kit,
     };
   }
@@ -325,6 +356,9 @@ export class Interpolator {
         alive: pb.alive,
         shield: pb.shield,
         domeTicks: pb.domeTicks,
+        burnStacks: pb.burnStacks,
+        marked: pb.markTicks > 0,
+        sunder: pb.sunderTicks > 0,
         kit: pb.kit,
       });
     }
@@ -347,6 +381,8 @@ export class Interpolator {
         delay: eb.delay,
         owner: eb.owner,
         cid: eb.cid,
+        slot: eb.slot,
+        kit: eb.kit,
       });
     }
     return out;
