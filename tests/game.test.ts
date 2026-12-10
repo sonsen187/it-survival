@@ -162,7 +162,7 @@ describe('cast lifecycle', () => {
         { zone: false, loot: false, end: false },
       );
     }
-    assert.equal(target.hp, 950);
+    assert.equal(target.hp, 970);
   });
 
   it('runs each ability timeline to its declared tick counts', () => {
@@ -204,30 +204,35 @@ describe('cast lifecycle', () => {
     }
   });
 
-  it('runs each basic attack timeline and cycle', () => {
+  it('runs every basic combo step with its own timeline and cycle', () => {
     for (const kitId of KIT_IDS) {
       const kit = KITS[kitId];
-      const m = arena([{ kit: kitId }, { kit: 'thai_hu_kiem_tong', x: 0, z: 1.5 }]);
-      const p = m.players[0];
-      assert.ok(tryBasicAttack(m, p, { ...input(p), attack: true, aimX: 0, aimZ: 1.5 }, MAP));
-      assert.equal(p.cast?.ability, kit.basic.id);
-      assert.equal(p.cast?.slot, -1);
-      assert.equal(p.cast?.ticks, Math.ceil(kit.basic.timeline.windup * TICK_RATE));
-      assert.equal(p.atkCd, Math.ceil(kit.basic.cycle * TICK_RATE));
-      assert.equal(p.gcdTicks, 0, 'basics never start GCD');
+      for (let step = 0; step < kit.basic.steps.length; step++) {
+        const timing = kit.basic.steps[step];
+        const m = arena([{ kit: kitId }, { kit: 'thai_hu_kiem_tong', x: 0, z: 1.5 }]);
+        const p = m.players[0];
+        p.combo = step;
+        assert.ok(tryBasicAttack(m, p, { ...input(p), attack: true, aimX: 0, aimZ: 1.5 }, MAP));
+        assert.equal(p.cast?.ability, kit.basic.id);
+        assert.equal(p.cast?.slot, -1);
+        assert.equal(p.cast?.step, step);
+        assert.equal(p.cast?.ticks, Math.ceil(timing.timeline.windup * TICK_RATE));
+        assert.equal(p.atkCd, Math.ceil(timing.cycle * TICK_RATE));
+        assert.equal(p.gcdTicks, 0, 'basics never start GCD');
 
-      for (let i = 0; i < Math.ceil(kit.basic.timeline.windup * TICK_RATE); i++) {
-        stepPlayer(m, p, input(p), MAP);
-      }
-      assert.equal(p.cast?.phase, 'active');
-      assert.equal(p.combo, 1);
-      assert.ok(m.actions.some((a) => a.ability === kit.basic.id && a.kind === 'basic'));
+        for (let i = 0; i < Math.ceil(timing.timeline.windup * TICK_RATE); i++) {
+          stepPlayer(m, p, input(p), MAP);
+        }
+        assert.equal(p.cast?.phase, 'active');
+        assert.equal(p.combo, (step + 1) % kit.basic.hits.length);
+        assert.ok(m.actions.some((a) => a.ability === kit.basic.id && a.kind === 'basic'));
 
-      for (let i = 0; i < Math.ceil(kit.basic.cycle * TICK_RATE) - Math.ceil(kit.basic.timeline.windup * TICK_RATE); i++) {
-        stepPlayer(m, p, input(p), MAP);
+        for (let i = Math.ceil(timing.timeline.windup * TICK_RATE); i < Math.ceil(timing.cycle * TICK_RATE); i++) {
+          stepPlayer(m, p, input(p), MAP);
+        }
+        assert.equal(p.cast, null);
+        assert.equal(p.atkCd, 0);
       }
-      assert.equal(p.cast, null);
-      assert.equal(p.atkCd, 0);
     }
   });
 
@@ -253,18 +258,45 @@ describe('cast lifecycle', () => {
 });
 
 describe('basic attacks (weapon combo)', () => {
+  it('three fast hits then a charged, heavier finisher', () => {
+    for (const kitId of KIT_IDS) {
+      const basic = KITS[kitId].basic;
+      assert.equal(basic.steps.length, 4, kitId);
+      assert.equal(basic.hits.length, 4, kitId);
+      for (let i = 0; i < 3; i++) {
+        assert.ok(basic.steps[i].cycle <= 0.3, `${kitId} step ${i + 1} is fast`);
+        assert.ok(
+          basic.steps[i].timeline.windup <= 0.08,
+          `${kitId} step ${i + 1} has a short windup`,
+        );
+        assert.ok(
+          basic.hits[i].damage < basic.hits[3].damage,
+          `${kitId} finisher outdamages step ${i + 1}`,
+        );
+      }
+      const finisher = basic.steps[3];
+      assert.ok(finisher.timeline.windup >= 0.3, `${kitId} finisher charges`);
+      assert.ok(finisher.cycle >= 0.6, `${kitId} finisher locks the swing`);
+      assert.ok(
+        basic.hits[3].damage >= Math.max(...basic.hits.slice(0, 3).map((h) => h.damage)) * 2,
+        `${kitId} finisher is much heavier`,
+      );
+    }
+  });
+
   it('ignores GCD and is gated by the weapon cycle', () => {
     const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
     const [a, t] = m.players;
     a.gcdTicks = 5;
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
     assert.equal(a.gcdTicks, 5, 'basic does not consume or set GCD');
-    const cycle = Math.ceil(KITS.thai_hu_kiem_tong.basic.cycle * TICK_RATE);
+    const timing = KITS.thai_hu_kiem_tong.basic.steps[0];
+    const cycle = Math.ceil(timing.cycle * TICK_RATE);
     assert.equal(a.atkCd, cycle);
 
-    stepActor(m, a, Math.ceil(KITS.thai_hu_kiem_tong.basic.timeline.windup * TICK_RATE) + 1);
+    stepActor(m, a, Math.ceil(timing.timeline.windup * TICK_RATE) + 1);
     assert.equal(a.cast?.phase, 'active');
-    stepActor(m, a, Math.ceil(KITS.thai_hu_kiem_tong.basic.timeline.active * TICK_RATE));
+    stepActor(m, a, Math.ceil(timing.timeline.active * TICK_RATE));
     // cancel recovery instantly by moving, then try again before the cycle
     stepPlayer(m, a, input(a, { moveX: 0, moveZ: 1 }), MAP);
     assert.equal(a.cast, null);
@@ -276,8 +308,14 @@ describe('basic attacks (weapon combo)', () => {
   it('lets a skill cut the basic recovery tail', () => {
     const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
     const [a] = m.players;
+    const timing = KITS.thai_hu_kiem_tong.basic.steps[0];
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
-    stepActor(m, a, Math.ceil(0.1 * TICK_RATE) + Math.ceil(0.05 * TICK_RATE));
+    stepActor(
+      m,
+      a,
+      Math.ceil(timing.timeline.windup * TICK_RATE) +
+        Math.ceil(timing.timeline.active * TICK_RATE),
+    );
     assert.equal(a.cast?.phase, 'recovery');
     assert.ok(tryCast(m, a, { slot: 1, x: 5, z: 0 }, MAP));
     assert.equal(a.cast?.ability, 'sword_twin_burst');
@@ -291,7 +329,7 @@ describe('basic attacks (weapon combo)', () => {
     assert.equal(kit.speed, 5.2);
     assert.deepEqual(
       kit.basic.hits.map((h) => h.damage),
-      [0.2, 0.2, 0.25, 0.31],
+      [0.13, 0.13, 0.16, 0.48],
     );
     assert.equal(KIT_IDS.includes('tay_khong'), false, 'not a lobby skill kit');
 
@@ -301,7 +339,7 @@ describe('basic attacks (weapon combo)', () => {
     assert.equal(tryCast(m, a, { slot: 0, x: 2, z: 0 }, MAP), false, 'no skills');
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 2, aimZ: 0 }, MAP));
     stepActor(m, a, 10);
-    assert.equal(t.hp, 980);
+    assert.equal(t.hp, 987);
   });
 
   it('starts unarmed and keeps hp ratio + cooldowns across a weapon swap', () => {
@@ -367,16 +405,17 @@ describe('basic attacks (weapon combo)', () => {
 });
 
 describe('Thái Hư Kiếm Tông', () => {
-  it('sword basic launches four qi hits 40/40/50/70% with a heavy 4th', () => {
+  it('sword basic runs three fast qi hits then a charged 85% finisher', () => {
     const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
     const [a, t] = m.players;
     const basic = KITS.thai_hu_kiem_tong.basic;
-    const wind = Math.ceil(basic.timeline.windup * TICK_RATE);
-    const cycle = Math.ceil(basic.cycle * TICK_RATE);
-    const damage = [40, 40, 50, 70];
+    const damage = [24, 24, 27, 85];
     let hp = 1000;
 
     for (let step = 0; step < 4; step++) {
+      const timing = basic.steps[step];
+      const wind = Math.ceil(timing.timeline.windup * TICK_RATE);
+      const cycle = Math.ceil(timing.cycle * TICK_RATE);
       assert.equal(a.combo, step);
       assert.equal(a.atkCd, 0);
       assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
@@ -394,10 +433,88 @@ describe('Thái Hư Kiếm Tông', () => {
 
     assert.equal(a.combo, 0);
     const basics = m.hits.filter((h) => h.ability === 'sword_basic');
-    assert.equal(basics.length, 4);
-    assert.equal(basics[3]?.amount, 70);
+    assert.deepEqual(
+      basics.map((h) => h.amount),
+      damage,
+    );
     assert.equal(basics[3]?.heavy, true);
     assert.equal(basics[0]?.heavy, undefined);
+  });
+
+  it('third sword hit pierces every enemy on the projectile path', () => {
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: 5 },
+      { kit: 'thai_hu_kiem_tong', x: 10 },
+    ]);
+    const [a, near, far] = m.players;
+    assert.equal(KITS.thai_hu_kiem_tong.basic.hits[2].pierce, true);
+
+    a.combo = 2;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 10, aimZ: 0 }, MAP));
+    assert.equal(a.cast?.step, 2);
+    stepActor(m, a, 45);
+
+    assert.equal(near.hp, 973);
+    assert.equal(far.hp, 973, 'the third qi slash cuts through both targets');
+    const hits = m.hits.filter((h) => h.ability === 'sword_basic');
+    assert.deepEqual(
+      hits.map((h) => [h.amount, h.step, h.heavy]),
+      [
+        [27, 2, undefined],
+        [27, 2, undefined],
+      ],
+    );
+  });
+
+  it('fourth sword finisher stops at the first enemy', () => {
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: 5 },
+      { kit: 'thai_hu_kiem_tong', x: 10 },
+    ]);
+    const [a, near, far] = m.players;
+    assert.equal(KITS.thai_hu_kiem_tong.basic.hits[3].pierce, undefined);
+
+    a.combo = 3;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 10, aimZ: 0 }, MAP));
+    assert.equal(a.cast?.step, 3);
+    stepActor(m, a, 50);
+
+    assert.equal(near.hp, 915);
+    assert.equal(far.hp, 1000);
+    const hits = m.hits.filter((h) => h.ability === 'sword_basic');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].amount, 85);
+    assert.equal(hits[0].step, 3);
+    assert.equal(hits[0].heavy, true);
+  });
+
+  it('propagates the combo step for basics only, evades included', () => {
+    const m = arena([
+      { kit: 'xich_diem_long_bang' },
+      { kit: 'ham_son_chuy_mon', x: 0, z: 4 },
+    ]);
+    const [a] = m.players;
+    assert.ok(tryCast(m, a, { slot: 0, x: 0, z: 8 }, MAP));
+    stepActor(m, a, Math.ceil(0.45 * TICK_RATE) + 1);
+    assert.equal(m.effects.filter((e) => e.kind === 'projectile').length, 5);
+    assert.ok(m.effects.every((e) => e.step === undefined));
+
+    stepActor(m, a, 30);
+    const skillHits = m.hits.filter((h) => h.ability === 'fire_dragon_fan');
+    assert.ok(skillHits.length > 0);
+    assert.ok(skillHits.every((h) => h.step === undefined && h.heavy === undefined));
+
+    const ev = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 3 }]);
+    const [attacker, evader] = ev.players;
+    evader.evadeTicks = 30;
+    evader.evadePct = 0.5;
+    withRandom(0, () =>
+      damagePlayer(ev, evader, 27, attacker.id, 'basic', 'sword_basic', false, 2),
+    );
+    assert.equal(ev.hits.at(-1)?.evaded, true);
+    assert.equal(ev.hits.at(-1)?.step, 2);
   });
 
   it('basic sword projectile misses beyond its range', () => {
@@ -482,31 +599,44 @@ describe('Thái Hư Kiếm Tông', () => {
 });
 
 describe('Hám Sơn Chùy Môn', () => {
-  it('hammer basic runs a 4-hit chord and resets the combo after 1s', () => {
+  it('hammer basic runs three fast sweeps then a charged 90% finisher', () => {
     const m = arena([{ kit: 'ham_son_chuy_mon' }, { kit: 'thai_hu_kiem_tong', x: 0, z: 1.5 }]);
     const [a, t] = m.players;
     const attack = { ...input(a), attack: true, aimX: 0, aimZ: 1.5 };
-    const cycle = Math.ceil(KITS.ham_son_chuy_mon.basic.cycle * TICK_RATE);
-    const hit = 9;
-    const damage = [50, 50, 60, 80];
+    const basic = KITS.ham_son_chuy_mon.basic;
+    const damage = [30, 30, 36, 90];
     let hp = 1000;
 
     for (let step = 0; step < 4; step++) {
+      const timing = basic.steps[step];
+      const wind = Math.ceil(timing.timeline.windup * TICK_RATE);
+      const cycle = Math.ceil(timing.cycle * TICK_RATE);
       assert.equal(a.combo, step);
       assert.ok(tryBasicAttack(m, a, attack, MAP));
-      stepActor(m, a, hit);
+      assert.equal(a.cast?.step, step);
+      stepActor(m, a, wind);
+      assert.equal(a.cast?.phase, 'active');
       hp -= damage[step];
       assert.equal(t.hp, hp);
       assert.equal(a.combo, (step + 1) % 4);
-      stepActor(m, a, cycle - hit);
+      stepActor(m, a, cycle - wind);
       assert.equal(a.atkCd, 0);
       assert.equal(a.cast, null);
     }
     assert.equal(a.combo, 0);
 
+    // stepActor skips body separation; put the pair back at arena spacing.
+    a.x = 0;
+    a.z = 0;
+    a.vx = 0;
+    a.vz = 0;
+    t.x = 0;
+    t.z = 1.5;
+    t.vx = 0;
+    t.vz = 0;
     assert.ok(tryBasicAttack(m, a, attack, MAP));
-    stepActor(m, a, hit);
-    assert.equal(t.hp, hp - 50);
+    stepActor(m, a, Math.ceil(basic.steps[0].timeline.windup * TICK_RATE));
+    assert.equal(t.hp, hp - 30);
     stepActor(m, a, 31);
     assert.equal(a.combo, 0, '1s idle resets to hit 1');
   });
@@ -524,8 +654,8 @@ describe('Hám Sơn Chùy Môn', () => {
     a.rootTicks = 120;
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 0, aimZ: 1.5 }, MAP));
     stepActor(m, a, 6);
-    assert.equal(near.hp, 950);
-    assert.equal(onEdge.hp, 950);
+    assert.equal(near.hp, 970);
+    assert.equal(onEdge.hp, 970);
     assert.equal(outside.hp, 1000);
     assert.equal(a.yaw, 0);
   });
@@ -605,14 +735,18 @@ describe('Hám Sơn Chùy Môn', () => {
 });
 
 describe('Xích Diễm Long Bang', () => {
-  it('basic fire cone deals 40% ATK per hit', () => {
+  it('fire basic cone deals 26% ATK on the fast opener', () => {
     const m = arena([{ kit: 'xich_diem_long_bang' }, { kit: 'thai_hu_kiem_tong', x: 0, z: 2 }]);
     const [a, t] = m.players;
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 0, aimZ: 2 }, MAP));
     stepActor(m, a, Math.ceil(0.2 * TICK_RATE));
-    assert.equal(t.hp, 960);
+    assert.equal(t.hp, 974);
     assert.equal(a.combo, 1);
-    assert.equal(a.atkCd, Math.ceil(KITS.xich_diem_long_bang.basic.cycle * TICK_RATE) - Math.ceil(0.2 * TICK_RATE));
+    assert.equal(
+      a.atkCd,
+      Math.ceil(KITS.xich_diem_long_bang.basic.steps[0].cycle * TICK_RATE) -
+        Math.ceil(0.2 * TICK_RATE),
+    );
   });
 
   it('Ngũ Long Phá Không caps at three hits per target and slows', () => {

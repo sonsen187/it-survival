@@ -18,6 +18,12 @@ const DUMMY_SPAWNS = [
 const BENCH_COLS = 5;
 const BENCH_ROWS = 4;
 
+function shortestAngle(d: number): number {
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
 function castPose(p: PlayerState): Pose['cast'] {
   const c = p.cast;
   if (!c) return null;
@@ -76,6 +82,10 @@ export class Practice {
   private benchmark = false;
   private acc = 0;
   private seq = 0;
+  /** Last tick's local position, used to interpolate the render pose. */
+  private prevX = 0;
+  private prevZ = 0;
+  private prevYaw = 0;
   /** One-shot cast buffered until the next simulation tick consumes it. */
   private queuedCast: CastInput | null = null;
 
@@ -84,6 +94,9 @@ export class Practice {
     this.dummyHp = dummyHp;
 
     this.player = createPlayer('you', 0, 0, kit);
+    this.prevX = this.player.x;
+    this.prevZ = this.player.z;
+    this.prevYaw = this.player.yaw;
     this.buildDummies();
     this.state = {
       tick: 0,
@@ -134,6 +147,9 @@ export class Practice {
 
     while (this.acc >= TICK_DT) {
       this.acc -= TICK_DT;
+      this.prevX = this.player.x;
+      this.prevZ = this.player.z;
+      this.prevYaw = this.player.yaw;
       if (this.noCooldown) resetCooldowns(this.player);
       const queued: PlayerInput = {
         ...input,
@@ -153,6 +169,16 @@ export class Practice {
     }
 
     this.checkRespawns();
+  }
+
+  /** Local render pose interpolated between the last two simulation ticks. */
+  renderPosition(): { x: number; z: number; yaw: number } {
+    const a = Math.min(1, Math.max(0, this.acc / TICK_DT));
+    return {
+      x: this.prevX + (this.player.x - this.prevX) * a,
+      z: this.prevZ + (this.player.z - this.prevZ) * a,
+      yaw: this.prevYaw + shortestAngle(this.player.yaw - this.prevYaw) * a,
+    };
   }
 
   remotes(): Map<string, Pose> {
@@ -200,6 +226,7 @@ export class Practice {
         owner: e.owner,
         cid: e.cid,
         slot: e.slot,
+        step: e.step,
       });
     }
     return out;

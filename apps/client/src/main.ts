@@ -5,6 +5,7 @@ import {
   TICK_RATE,
   abilityById,
   basicById,
+  basicTiming,
   segmentBlocked,
 } from '@is/sim';
 import type {
@@ -111,9 +112,11 @@ function abilityTip(kitId: string, slot: number): string {
 function basicTip(kitId: string): string {
   const basic = KITS[kitId]?.basic;
   if (!basic) return '';
+  const quick = basic.steps[0];
+  const finisher = basic.steps[basic.steps.length - 1];
   return (
     `${basic.name} · Đánh thường · LMB / Space\n` +
-    `Tầm ${basic.range}m · Nhịp ${basic.cycle}s\n` +
+    `Tầm ${basic.range}m · ${basic.steps.length - 1} nhịp ${quick.cycle}s · đòn cuối tụ lực ${finisher.timeline.windup}s\n` +
     basic.description
   );
 }
@@ -272,8 +275,15 @@ function fireLocalCast(
   castFireAt.set(key, now);
 
   if (kind === 'basic') {
-    world.basicAt(ability, x, z, yaw, combo);
-    sfx.basic(ability, 0, 1, combo === 3);
+    const basic = basicById(ability);
+    const step =
+      basic && basic.hits.length > 0
+        ? ((combo % basic.hits.length) + basic.hits.length) % basic.hits.length
+        : 0;
+    const finisher = basic ? step === basic.hits.length - 1 : false;
+    const fxDelay = basic && finisher ? basicTiming(basic, step).timeline.windup * 1000 : 0;
+    world.basicAt(ability, x, z, yaw, combo, fxDelay);
+    sfx.basic(ability, 0, 1, finisher);
   } else {
     world.castAt(ability, x, z, yaw);
     sfx.skill(ability, 0, 1);
@@ -458,7 +468,7 @@ function applyHitFx(hit: HitEvent, self: { x: number; z: number } | null): void 
   if (hit.evaded) {
     world.evadeFx(hit.x, hit.z);
   } else {
-    world.hitAt(hit.x, hit.z, hit.ability ?? null, false, hit.sx, hit.sz, !!hit.heavy);
+    world.hitAt(hit.x, hit.z, hit.ability ?? null, false, hit.sx, hit.sz, !!hit.heavy, hit.step);
     spawnDamage(hit.amount, hit.x, hit.z);
   }
   if (!self || hit.evaded) return;
@@ -1239,9 +1249,10 @@ function practiceFrame(now: number, dt: number, cycle: number): void {
     practiceRecents.shift();
   }
 
-  practicePose.x = p.x;
-  practicePose.z = p.z;
-  practicePose.yaw = p.yaw;
+  const view = practice.renderPosition();
+  practicePose.x = view.x;
+  practicePose.z = view.z;
+  practicePose.yaw = view.yaw;
   practicePose.hp = p.hp;
   practicePose.maxHp = p.maxHp;
   practicePose.alive = p.alive;
@@ -1269,15 +1280,15 @@ function practiceFrame(now: number, dt: number, cycle: number): void {
     : null;
   trackFootsteps(p.x, p.z, p.alive);
 
-  world.setAim(p.x, p.z, aim.px, aim.pz, p.alive);
+  world.setAim(view.x, view.z, aim.px, aim.pz, p.alive);
   world.update(practicePose, remotes, practice.effects(), dt);
-  world.setAttackRange(p.x, p.z, c.range, c.ringOn);
+  world.setAttackRange(view.x, view.z, c.range, c.ringOn);
   world.setLock(c.lockX, c.lockZ, c.lockOn);
   const previewTargetId = pendingCast?.targetId ?? c.lockId;
   const previewTarget = previewTargetId ? remotes.get(previewTargetId) : undefined;
   updateCastPreview(
-    p.x,
-    p.z,
+    view.x,
+    view.z,
     p.kit,
     p.alive,
     aim,
@@ -1498,7 +1509,11 @@ function updateHud(s: PlayerState): void {
   const cast = s.cast;
   if (cast) {
     const def = cast.slot === -1 ? basicById(cast.ability) : abilityById(cast.ability);
-    const timeline = def?.timeline;
+    const timeline = def
+      ? 'steps' in def
+        ? basicTiming(def, cast.step ?? 0).timeline
+        : def.timeline
+      : undefined;
     const sec =
       cast.phase === 'windup'
         ? timeline?.windup ?? 0

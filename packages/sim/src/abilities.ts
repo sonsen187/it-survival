@@ -9,7 +9,7 @@ import {
   WOUNDED_HEAL_MUL,
 } from './constants';
 import { segmentBlocked, segmentBlockedT, segmentCircleT } from './collision';
-import { KITS, abilityById, basicById } from './kits';
+import { KITS, abilityById, basicById, basicTiming } from './kits';
 import type { AbilityDef, BasicDef, CastKind, HitDef, StatusDef } from './skill';
 import type {
   CastInput,
@@ -271,13 +271,15 @@ export function tryBasicAttack(
 
   const castId =
     p.nextCastId++ * (state.players.length || 1) + Math.max(0, state.players.indexOf(p));
+  const step = basic.hits.length > 0 ? p.combo % basic.hits.length : 0;
+  const timing = basicTiming(basic, step);
   p.cast = startCast(p, basic.id, -1, castId);
-  p.atkCd = ticks(basic.cycle);
-  p.cast.ticks = ticks(basic.timeline.windup);
+  p.atkCd = ticks(timing.cycle);
+  p.cast.ticks = ticks(timing.timeline.windup);
   p.cast.x = tx;
   p.cast.z = tz;
   p.cast.targetId = target?.id;
-  p.cast.step = basic.hits.length > 0 ? p.combo % basic.hits.length : 0;
+  p.cast.step = step;
   p.cast.cid = input.acid;
   if (basic.comboReset > 0) p.comboTicks = ticks(basic.comboReset);
   const dx = tx - p.x;
@@ -324,17 +326,19 @@ export function beginCastActive(state: MatchState, p: PlayerState): void {
   }
 
   c.phase = 'active';
-  c.ticks = ticks(def.timeline.active);
+  c.ticks = 0;
   c.elapsed = 0;
   c.sx = p.x;
   c.sz = p.z;
 
   if (basic) {
+    c.ticks = ticks(basicTiming(basic, c.step).timeline.active);
     const total = basic.hits.length;
     c.pending = [{ at: 0, i: Math.min(total - 1, Math.max(0, c.step)) }];
     p.combo = total > 0 ? (p.combo + 1) % total : 0;
     p.comboTicks = basic.comboReset > 0 ? ticks(basic.comboReset) : 0;
   } else if (ab) {
+    c.ticks = ticks(ab.timeline.active);
     p.cd[c.slot] = ticks(ab.cooldown);
     p.gcdTicks = ticks(GCD);
   }
@@ -628,6 +632,7 @@ function executeBurst(
         basic ? 'basic' : 'other',
         c.ability,
         basic && c.step === 3,
+        c.slot === -1 ? c.step : undefined,
       );
     }
     if (landed && target.alive) {
@@ -697,6 +702,7 @@ function spawnProjectiles(
       shape: 'projectile',
       primary: c.targetId,
       heavy: c.slot === -1 && c.step === 3,
+      step: c.slot === -1 ? c.step : undefined,
     });
   }
 }
@@ -730,6 +736,7 @@ function emitHit(
   ability: string | undefined,
   evaded: boolean,
   heavy: boolean,
+  step?: number,
 ): void {
   state.hits.push({
     x: target.x,
@@ -741,6 +748,7 @@ function emitHit(
     ...(owner ? { kit: owner.kit } : {}),
     ...(evaded ? { evaded: true } : {}),
     ...(heavy ? { heavy: true } : {}),
+    ...(step !== undefined ? { step } : {}),
   });
 }
 
@@ -813,6 +821,7 @@ export function damagePlayer(
   hitKind: 'basic' | 'other' = 'other',
   ability?: string,
   heavy = false,
+  step?: number,
 ): boolean {
   if (!target.alive || amount <= 0) return false;
   const owner = state.players.find((p) => p.id === ownerId);
@@ -820,13 +829,15 @@ export function damagePlayer(
   if (target.swapTicks > 0) cancelSwap(state, target);
 
   if (target.evadeTicks > 0 && target.evadePct > 0 && Math.random() < target.evadePct) {
-    if (amount >= HIT_NUMBER_MIN) emitHit(state, owner, target, 0, basic, ability, true, heavy);
+    if (amount >= HIT_NUMBER_MIN)
+      emitHit(state, owner, target, 0, basic, ability, true, heavy, step);
     return false;
   }
 
   let dealt = amount;
   if (target.drTicks > 0 && target.drPct > 0) dealt *= 1 - target.drPct;
-  if (dealt >= HIT_NUMBER_MIN) emitHit(state, owner, target, dealt, basic, ability, false, heavy);
+  if (dealt >= HIT_NUMBER_MIN)
+    emitHit(state, owner, target, dealt, basic, ability, false, heavy, step);
 
   if (target.shield > 0) {
     const absorbed = Math.min(target.shield, dealt);
@@ -941,6 +952,7 @@ function applyProjectileHit(
       basic ? 'basic' : 'other',
       e.ability,
       e.heavy ?? false,
+      e.step,
     );
   }
   if (landed && target.alive) {

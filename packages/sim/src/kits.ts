@@ -1,4 +1,4 @@
-import type { AbilityDef, BasicDef, HitDef, KitDef } from './skill';
+import type { AbilityDef, BasicDef, BasicStepTiming, HitDef, KitDef } from './skill';
 import type { Slot } from './types';
 
 /**
@@ -40,16 +40,29 @@ export const THAI_HU_KIEM_TONG: KitDef = {
     id: 'sword_basic',
     name: 'Lưu Vân Kiếm',
     description:
-      'Bốn nhịp chém, mỗi nhịp phóng kiếm khí 11m (rộng 1m). Nhịp 4 nặng hơn.',
+      'Ba nhịp chém nhanh phóng kiếm khí 11m; nhịp 4 tụ lực, kiếm khí lớn hơn gây sát thương cao.',
     icon: 'sword_basic',
     range: 11,
-    cycle: 0.5,
-    timeline: { windup: 0.1, active: 0.05, recovery: 0.35 },
+    steps: [
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.72, timeline: { windup: 0.32, active: 0.06, recovery: 0.34 } },
+    ],
     hits: [
-      { at: 0, shape: 'projectile', radius: 1, width: 1, speed: 20, range: 11, damage: 0.4 },
-      { at: 0, shape: 'projectile', radius: 1, width: 1, speed: 20, range: 11, damage: 0.4 },
-      { at: 0, shape: 'projectile', radius: 1, width: 1, speed: 20, range: 11, damage: 0.5 },
-      { at: 0, shape: 'projectile', radius: 1.35, width: 1.35, speed: 18, range: 11, damage: 0.7 },
+      { at: 0, shape: 'projectile', radius: 1, width: 1, speed: 20, range: 11, damage: 0.24 },
+      { at: 0, shape: 'projectile', radius: 1, width: 1, speed: 20, range: 11, damage: 0.24 },
+      {
+        at: 0,
+        shape: 'projectile',
+        radius: 1,
+        width: 1,
+        speed: 20,
+        range: 11,
+        damage: 0.27,
+        pierce: true,
+      },
+      { at: 0, shape: 'projectile', radius: 1.5, width: 1.5, speed: 24, range: 11, damage: 0.85 },
     ],
     comboReset: 1,
     anim: {
@@ -194,16 +207,20 @@ export const HAM_SON_CHUY_MON: KitDef = {
     id: 'hammer_basic',
     name: 'Khai Sơn Chùy',
     description:
-      'Bốn nhịp quét chùy trong cung 90° dài 4m; nhịp 4 nặng hơn.',
+      'Ba nhịp quét chùy nhanh trong cung 90° dài 4m; nhịp 4 tụ lực, quét rộng và nặng hơn.',
     icon: 'hammer_basic',
     range: 4,
-    cycle: 0.6,
-    timeline: { windup: 0.12, active: 0.05, recovery: 0.43 },
+    steps: [
+      { cycle: 0.3, timeline: { windup: 0.07, active: 0.05, recovery: 0.18 } },
+      { cycle: 0.3, timeline: { windup: 0.07, active: 0.05, recovery: 0.18 } },
+      { cycle: 0.3, timeline: { windup: 0.07, active: 0.05, recovery: 0.18 } },
+      { cycle: 0.8, timeline: { windup: 0.36, active: 0.07, recovery: 0.37 } },
+    ],
     hits: [
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.5 },
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.5 },
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.6 },
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.8 },
+      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.3 },
+      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.3 },
+      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.36 },
+      { at: 0, shape: 'cone', radius: 4.5, angle: 110, damage: 0.9 },
     ],
     comboReset: 1,
     anim: {
@@ -331,16 +348,21 @@ export const XICH_DIEM_LONG_BANG: KitDef = {
   basic: {
     id: 'fire_basic',
     name: 'Liệt Diễm Chưởng',
-    description: 'Bốn nhịp chưởng lửa trong cung 70° dài 5m; nhịp 4 nặng hơn.',
+    description:
+      'Ba nhịp chưởng lửa nhanh trong cung 70° dài 5m; nhịp 4 tụ lực, chưởng lửa lớn hơn gây sát thương cao.',
     icon: 'fire_basic',
     range: 5,
-    cycle: 0.45,
-    timeline: { windup: 0.1, active: 0.05, recovery: 0.3 },
+    steps: [
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.26, timeline: { windup: 0.05, active: 0.04, recovery: 0.17 } },
+      { cycle: 0.7, timeline: { windup: 0.3, active: 0.06, recovery: 0.34 } },
+    ],
     hits: [
-      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.4 },
-      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.4 },
-      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.45 },
-      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.55 },
+      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.26 },
+      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.26 },
+      { at: 0, shape: 'cone', radius: 5, angle: 70, damage: 0.32 },
+      { at: 0, shape: 'cone', radius: 5.5, angle: 80, damage: 0.78 },
     ],
     comboReset: 1,
     anim: {
@@ -486,16 +508,21 @@ export const TAY_KHONG: KitDef = {
   basic: {
     id: 'unarmed_basic',
     name: 'Liên Hoàn Quyền',
-    description: 'Combo 4 nhịp đấm đá tay không trong 2,5m; nhịp 4 nặng hơn.',
+    description:
+      'Ba nhịp đấm đá siêu nhanh trong 2,5m; nhịp 4 tụ lực tung đòn nặng.',
     icon: 'unarmed_basic',
     range: 2.5,
-    cycle: 0.4,
-    timeline: { windup: 0.08, active: 0.05, recovery: 0.27 },
+    steps: [
+      { cycle: 0.24, timeline: { windup: 0.05, active: 0.04, recovery: 0.15 } },
+      { cycle: 0.24, timeline: { windup: 0.05, active: 0.04, recovery: 0.15 } },
+      { cycle: 0.24, timeline: { windup: 0.05, active: 0.04, recovery: 0.15 } },
+      { cycle: 0.7, timeline: { windup: 0.3, active: 0.06, recovery: 0.34 } },
+    ],
     hits: [
-      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.2 },
-      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.2 },
-      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.25 },
-      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.31 },
+      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.13 },
+      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.13 },
+      { at: 0, shape: 'cone', radius: 2.5, angle: 90, damage: 0.16 },
+      { at: 0, shape: 'cone', radius: 2.8, angle: 100, damage: 0.48 },
     ],
     comboReset: 1,
     anim: {
@@ -536,6 +563,12 @@ export function basicById(id: string): BasicDef | undefined {
   return BASICS[id]?.def;
 }
 
+/** Timing for a combo step; wraps out-of-range indices into the combo. */
+export function basicTiming(basic: BasicDef, step: number): BasicStepTiming {
+  const n = basic.steps.length;
+  return basic.steps[n > 0 ? ((step % n) + n) % n : 0];
+}
+
 /** Kit that owns an ability or basic id (used for damage attribution). */
 export function kitBySkill(id: string): KitDef | undefined {
   return ABILITIES[id]?.kit ?? BASICS[id]?.kit;
@@ -544,6 +577,20 @@ export function kitBySkill(id: string): KitDef | undefined {
 /** Composition rules: every kit ships exactly one basic and four slotted skills. */
 export function validateKit(kit: KitDef): void {
   if (!kit.basic) throw new Error(`kit ${kit.id}: missing basic attack`);
+  const basic = kit.basic;
+  if (basic.steps.length === 0 || basic.steps.length !== basic.hits.length) {
+    throw new Error(`kit ${kit.id}: basic needs one timing entry per hit`);
+  }
+  for (let i = 0; i < basic.steps.length; i++) {
+    const step = basic.steps[i];
+    const sum = step.timeline.windup + step.timeline.active + step.timeline.recovery;
+    if (!(step.cycle > 0) || !(sum > 0)) {
+      throw new Error(`kit ${kit.id}: basic step ${i} has an empty timeline`);
+    }
+    if (Math.abs(sum - step.cycle) > 1e-6) {
+      throw new Error(`kit ${kit.id}: basic step ${i} timeline ${sum}s != cycle ${step.cycle}s`);
+    }
+  }
   if (kit.abilities.length === 0) {
     if (kit.weaponOnly) return;
     throw new Error(`kit ${kit.id}: needs 4 abilities`);

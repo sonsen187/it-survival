@@ -62,6 +62,8 @@ export interface EffectPose {
   owner: string;
   cid?: number;
   slot: number;
+  /** Basic combo step (0..3) that spawned the effect; absent for skills. */
+  step?: number;
 }
 
 /** Action the local prediction actually started this input, for immediate VFX/audio. */
@@ -204,6 +206,7 @@ export class Prediction {
         owner: this.state.id,
         cid: e.cid ?? this.castCids.get(e.castId),
         slot: e.slot,
+        step: e.step,
       });
     }
     return out;
@@ -433,6 +436,7 @@ export class Interpolator {
         owner: eb.owner,
         cid: eb.cid,
         slot: eb.slot,
+        step: eb.step,
       });
     }
     return out;

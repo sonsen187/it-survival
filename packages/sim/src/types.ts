@@ -181,6 +181,8 @@ export interface EffectState {
   primary?: string;
   /** Basic combo step 4: heavier hit feedback. */
   heavy?: boolean;
+  /** Basic combo step that spawned this effect, for step-specific VFX. */
+  step?: number;
 }
 
 export interface LootItem {
@@ -229,6 +231,8 @@ export interface HitEvent {
   evaded?: boolean;
   /** Heavy hit (basic combo step 4). */
   heavy?: boolean;
+  /** Basic combo step (0-based) that caused the hit, for VFX. */
+  step?: number;
 }
 
 export interface StepOptions {

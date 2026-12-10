@@ -3,6 +3,7 @@ import {
   TICK_RATE,
   abilityById,
   basicById,
+  basicTiming,
   type AbilityDef,
   type BasicDef,
   type LootItem,
@@ -59,6 +60,17 @@ interface AnimState {
   spinAngle: number;
 }
 
+interface SwingTip {
+  obj: THREE.Object3D;
+  at: number;
+  x: number;
+  y: number;
+  z: number;
+  lx: number;
+  ly: number;
+  lz: number;
+}
+
 interface PlayerVisual {
   group: THREE.Group;
   body?: THREE.Mesh;
@@ -95,6 +107,14 @@ interface PlayerVisual {
   castFxAt: number;
   sustainT: number;
   combo: number;
+  /** Sword blade tip marker; drives the bone-accurate swing trail. */
+  swingOn: boolean;
+  swingTips: SwingTip[];
+  trailCore: number;
+  trailGlow: number;
+  deliverySword?: THREE.Group;
+  deliveryBlade?: THREE.Group;
+  deliveryMode: 'rise' | 'drop' | '';
   statusText: THREE.Sprite;
   statusTextMat: THREE.SpriteMaterial;
   statusLabel: string;
@@ -123,6 +143,8 @@ interface EffectVisual {
   radius: number;
   delay: number;
   initialDelay: number;
+  /** Basic combo step (0..3) that spawned this effect; absent for skills. */
+  step?: number;
   trail: number;
   impacted: boolean;
   late: boolean;
@@ -146,6 +168,23 @@ interface Coil {
   y: number;
 }
 
+interface SwordSlash {
+  root: THREE.Group;
+  sword: THREE.Group;
+  mats: THREE.MeshBasicMaterial[];
+  born: number;
+  life: number;
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dz: number;
+  travel: number;
+  scale: number;
+  yaw: number;
+  color: number;
+}
+
 interface Floater {
   sprite: THREE.Sprite;
   born: number;
@@ -165,7 +204,6 @@ interface Flutter {
 
 interface Travel {
   group: THREE.Group;
-  kind: 'blade' | 'snake';
   ox: number;
   oz: number;
   dx: number;
@@ -175,7 +213,6 @@ interface Travel {
   life: number;
   px: number;
   pz: number;
-  spin: number;
 }
 
 const KIT_ACCENT: Record<string, number> = {
@@ -330,8 +367,13 @@ function buildGauntletProp(): THREE.Group {
   return markShared(g);
 }
 
-function phaseTicks(def: CastDef, phase: 'windup' | 'active' | 'recovery'): number {
-  const seconds = def.timeline[phase];
+function phaseTicks(
+  def: CastDef,
+  phase: 'windup' | 'active' | 'recovery',
+  step = 0,
+): number {
+  const timeline = 'steps' in def ? basicTiming(def, step).timeline : def.timeline;
+  const seconds = timeline[phase];
   return Math.max(1, Math.ceil(seconds * TICK_RATE));
 }
 
@@ -341,6 +383,14 @@ export class World {
   readonly camera: THREE.PerspectiveCamera;
 
   private meshes = new Map<string, PlayerVisual>();
+  private pendingBasicFx: {
+    at: number;
+    ability: string;
+    x: number;
+    z: number;
+    yaw: number;
+    combo: number;
+  }[] = [];
   private effects = new Map<number, EffectVisual>();
   private lastSeen = new Map<string, number>();
   private target = new THREE.Vector3();
@@ -404,6 +454,7 @@ export class World {
   }[] = [];
 
   private ghosts: Ghost[] = [];
+  private slashes: SwordSlash[] = [];
   private coils: Coil[] = [];
   private floaters: Floater[] = [];
   private flutters: Flutter[] = [];
@@ -417,6 +468,8 @@ export class World {
   private tmpScale = new THREE.Vector3();
   private tmpColor = new THREE.Color();
   private tmpGlow = new THREE.Color();
+  private swingTipWorld = new THREE.Vector3();
+  private swingTipLocal = new THREE.Vector3();
   private fx: Particles;
   private dust: Particles;
   private waves: Shockwaves;
@@ -1094,7 +1147,7 @@ export class World {
     else this.castWindupFx(ability, x, z, yaw);
   }
 
-  basicAt(ability: string, x: number, z: number, yaw: number, combo: number): void {
+  basicAt(ability: string, x: number, z: number, yaw: number, combo: number, fxDelayMs = 0): void {
     const v = this.actorAt(x, z);
     const def = this.defOf(ability);
     if (v) {
@@ -1107,7 +1160,22 @@ export class World {
       v.castFxAt = performance.now();
       v.combo = combo;
     }
-    this.basicFx(ability, x, z, yaw, combo);
+    // The charged finisher releases after its windup; keep the impact FX on
+    // the same frame as the damage instead of at charge start.
+    if (fxDelayMs > 0) {
+      this.pendingBasicFx.push({ at: performance.now() + fxDelayMs, ability, x, z, yaw, combo });
+    } else {
+      this.basicFx(ability, x, z, yaw, combo);
+    }
+  }
+
+  private flushBasicFx(now: number): void {
+    for (let i = this.pendingBasicFx.length - 1; i >= 0; i--) {
+      const f = this.pendingBasicFx[i];
+      if (f.at > now) continue;
+      this.basicFx(f.ability, f.x, f.z, f.yaw, f.combo);
+      this.pendingBasicFx.splice(i, 1);
+    }
   }
 
   hitAt(
@@ -1118,6 +1186,7 @@ export class World {
     srcX?: number,
     srcZ?: number,
     heavy = false,
+    step?: number,
   ): void {
     if (evaded) {
       this.waves.spawn(x, z, 0xdfefff, 0.35, 1.6, 0.3, 0.6);
@@ -1136,6 +1205,11 @@ export class World {
     }
 
     const ms = heavy ? 120 : 80;
+    let dir = 0;
+    if (srcX !== undefined && srcZ !== undefined) {
+      const dl = Math.hypot(x - srcX, z - srcZ);
+      if (dl > 1e-4) dir = Math.atan2(x - srcX, z - srcZ);
+    }
     const target = this.visualAt(x, z, 2.6);
     if (target) {
       target.flashUntil = performance.now() + ms;
@@ -1163,7 +1237,7 @@ export class World {
       this.hitStop(heavy ? 80 : 50);
     }
     if (heavy) this.shakeAt(x, z, 0.24);
-    this.hitFx(ability ?? '', x, z, heavy);
+    this.hitFx(ability ?? '', x, z, heavy, step, dir);
     this.hitAnimAt(x, z, heavy);
   }
 
@@ -1247,8 +1321,6 @@ export class World {
       case 'sword_flying_blade': {
         this.handGlow(x + dx * 0.45, 1.25, z + dz * 0.45, color, 0xdff4ff);
         this.fx.pull(x, 1.2, z, 1.2, 8, 0x9fdcff, 0.3, 0.35, 2);
-        const def = abilityById(ability);
-        this.launchBlade(x, z, yaw, def?.range ?? 9, (def?.timeline.windup ?? 0.4) + 0.3);
         break;
       }
       case 'sword_twin_burst':
@@ -1319,8 +1391,6 @@ export class World {
           gravity: -1.2,
           up: 0.5,
         });
-        const def = abilityById(ability);
-        this.launchSnake(x, z, yaw, def?.range ?? 6, (def?.timeline.windup ?? 0.3) + 0.15);
         break;
       }
       case 'fire_field':
@@ -1344,30 +1414,6 @@ export class World {
     }
   }
 
-  private launchBlade(x: number, z: number, yaw: number, distance: number, life: number): void {
-    const group = new THREE.Group();
-    const sword = buildSwordProp();
-    sword.scale.setScalar(1.8);
-    group.add(sword);
-    group.add(this.effectGlow(0xdff4ff, 2.2, 0.7));
-    group.position.set(x, 1.1, z);
-    this.scene.add(group);
-    this.travels.push({
-      group,
-      kind: 'blade',
-      ox: x,
-      oz: z,
-      dx: Math.sin(yaw),
-      dz: Math.cos(yaw),
-      distance,
-      born: performance.now(),
-      life: life * 1000,
-      px: x,
-      pz: z,
-      spin: 0,
-    });
-  }
-
   private launchSnake(x: number, z: number, yaw: number, distance: number, life: number): void {
     const group = new THREE.Group();
     group.add(this.effectGlow(0xff6a1f, 1.3, 0.9));
@@ -1376,7 +1422,6 @@ export class World {
     this.scene.add(group);
     this.travels.push({
       group,
-      kind: 'snake',
       ox: x,
       oz: z,
       dx: Math.sin(yaw),
@@ -1386,7 +1431,6 @@ export class World {
       life: life * 1000,
       px: x,
       pz: z,
-      spin: 0,
     });
   }
 
@@ -1518,17 +1562,21 @@ export class World {
     const color = this.colorOf(ability);
     const step = ((combo % 4) + 4) % 4;
     const heavy = step === 3;
-    this.weaponTrail(ability, x, z, yaw, step);
+    if (
+      ability !== 'sword_basic' &&
+      ability !== 'hammer_basic' &&
+      ability !== 'fire_basic'
+    ) {
+      this.weaponTrail(ability, x, z, yaw, step);
+    }
     switch (ability) {
       case 'sword_basic':
-        this.crescentFlash(
-          x + dx * (heavy ? 1.7 : 1.1),
-          z + dz * (heavy ? 1.7 : 1.1),
-          yaw,
-          heavy ? 0xffffff : 0xdff4ff,
-          heavy ? 1.9 : 1.1,
-          step === 0 ? -0.4 : step === 1 ? 0.4 : 0,
-        );
+        // The X / flurry slashes live at the hit location. The finisher's
+        // delivery must stay a narrow blade — no crescent/fan on the way in.
+        if (heavy) {
+          this.glows.spawn(x + dx * 1.2, 1.0, z + dz * 1.2, 0xdff4ff, 1.6, 0.16, 0.6);
+          this.shakeAt(x, z, 0.16);
+        }
         this.fx.burst(x + dx * 1.2, 0.9, z + dz * 1.2, {
           count: heavy ? 6 : 3,
           color: 0x9fdcff,
@@ -1723,22 +1771,348 @@ export class World {
     });
   }
 
-  private hitFx(ability: string, x: number, z: number, heavy = false): void {
+  /**
+   * Spectral sword with its blade on local +Z, centered on the root origin.
+   * Materials are freshly allocated (never shared) so callers can fade and
+   * dispose them; the geometry itself comes from the shared GEO pool.
+   */
+  private spectralSword(out?: THREE.MeshBasicMaterial[]): THREE.Group {
+    const core = new THREE.MeshBasicMaterial({
+      color: 0xf2f9ff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const aura = new THREE.MeshBasicMaterial({
+      color: 0x4db8ff,
+      transparent: true,
+      opacity: 0.4,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const hilt = new THREE.MeshBasicMaterial({
+      color: 0xbfe8ff,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const holder = new THREE.Group();
+    const blade = new THREE.Mesh(GEO.blade, core);
+    blade.position.y = 0.66;
+    blade.scale.set(1.15, 1, 0.7);
+    const ridge = new THREE.Mesh(GEO.blade, core);
+    ridge.position.y = 0.66;
+    ridge.scale.set(0.42, 1, 0.95);
+    const glow = new THREE.Mesh(GEO.blade, aura);
+    glow.position.y = 0.66;
+    glow.scale.set(1.8, 1.04, 1.45);
+    const tip = new THREE.Mesh(GEO.cone, core);
+    tip.position.y = 1.22;
+    tip.rotation.x = Math.PI / 2;
+    tip.scale.set(0.16, 0.46, 0.12);
+    const guard = new THREE.Mesh(GEO.guard, hilt);
+    guard.position.y = 0.15;
+    guard.scale.set(1.7, 1.5, 1.2);
+    const guardGlow = new THREE.Mesh(GEO.guard, aura);
+    guardGlow.position.y = 0.15;
+    guardGlow.scale.set(2, 1.7, 1.4);
+    const grip = new THREE.Mesh(GEO.grip, hilt);
+    grip.position.y = 0.03;
+    grip.scale.set(1, 1.4, 1);
+    const pommel = new THREE.Mesh(GEO.sphere, hilt);
+    pommel.position.y = -0.16;
+    pommel.scale.setScalar(0.09);
+    holder.add(blade, ridge, glow, tip, guard, guardGlow, grip, pommel);
+    holder.rotation.x = Math.PI / 2;
+    holder.position.z = -0.64;
+    const g = new THREE.Group();
+    g.add(holder);
+    if (out) out.push(core, aura, hilt);
+    return g;
+  }
+
+  /**
+   * Third-hit projectile: a flat, top-down spectral sword silhouette. The
+   * blade lies in the XZ plane so the camera sees a sword, not a glowing log.
+   */
+  private spectralGreatsword(): THREE.Group {
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0x6fcfff,
+      transparent: true,
+      opacity: 0.26,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: 0x2f8cff,
+      transparent: true,
+      opacity: 0.18,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: 0xf2f9ff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const hiltMat = new THREE.MeshBasicMaterial({
+      color: 0xdff4ff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 1.5);
+    shape.lineTo(0.11, 1.18);
+    shape.lineTo(0.125, 0.22);
+    shape.lineTo(0.085, 0);
+    shape.lineTo(-0.085, 0);
+    shape.lineTo(-0.125, 0.22);
+    shape.lineTo(-0.11, 1.18);
+    shape.closePath();
+    const bladeGeo = new THREE.ShapeGeometry(shape);
+    bladeGeo.rotateX(Math.PI / 2);
+    bladeGeo.translate(0, 0, -0.55);
+    const blade = new THREE.Mesh(bladeGeo, fillMat);
+    const aura = new THREE.Mesh(bladeGeo, auraMat);
+    aura.position.y = -0.03;
+    aura.scale.set(1.06, 1, 1.03);
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(bladeGeo), edgeMat);
+    edges.position.y = 0.012;
+    const ridgeGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0.02, -0.46),
+      new THREE.Vector3(0, 0.02, 0.82),
+    ]);
+    const ridge = new THREE.Line(ridgeGeo, edgeMat.clone());
+    const guard = new THREE.Mesh(GEO.guard, hiltMat);
+    guard.position.set(0, 0.01, -0.62);
+    guard.scale.set(2, 0.6, 1.2);
+    const grip = new THREE.Mesh(GEO.grip, hiltMat);
+    grip.rotation.x = Math.PI / 2;
+    grip.position.set(0, 0.01, -0.82);
+    grip.scale.set(1.1, 1.6, 1.1);
+    const pommel = new THREE.Mesh(GEO.sphere, hiltMat);
+    pommel.position.set(0, 0.01, -1.0);
+    pommel.scale.setScalar(0.07);
+    const g = new THREE.Group();
+    g.add(aura, blade, edges, ridge, guard, grip, pommel);
+    for (const sx of [-1, 1]) {
+      const cap = new THREE.Mesh(GEO.sphere, hiltMat);
+      cap.position.set(sx * 0.3, 0.01, -0.62);
+      cap.scale.setScalar(0.06);
+      g.add(cap);
+    }
+    const tipGlow = this.effectGlow(0xdff4ff, 0.55, 0.5);
+    tipGlow.position.set(0, 0.03, 0.9);
+    g.add(tipGlow);
+    return g;
+  }
+
+  /** Lingering diagonal slash ribbon, using the pooled Strips. */
+  private slashStreak(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    color: number,
+    length: number,
+    life: number,
+    alpha: number,
+  ): void {
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    this.strips.add(
+      x - dx * length,
+      y,
+      z - dz * length,
+      x + dx * length,
+      y,
+      z + dz * length,
+      0xffffff,
+      alpha,
+      life,
+    );
+    this.strips.add(
+      x - dx * length * 0.85,
+      y - 0.08,
+      z - dz * length * 0.85,
+      x + dx * length * 0.85,
+      y - 0.08,
+      z + dz * length * 0.85,
+      color,
+      alpha * 0.8,
+      life * 0.85,
+    );
+  }
+
+  /**
+   * Ghost sword sliding across a hit point. Consecutive hits use opposite
+   * yaws, crossing into an X. `tilt` rolls the blade out of the ground plane.
+   */
+  private ghostSlash(
+    x: number,
+    z: number,
+    yaw: number,
+    tilt: number,
+    lifeMs: number,
+    scale: number,
+    travel: number,
+    streakLife: number,
+    y = 1.05,
+    color = 0xdff4ff,
+  ): void {
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    const root = new THREE.Group();
+    root.position.set(x, y, z);
+    root.rotation.y = yaw;
+    const pivot = new THREE.Group();
+    pivot.rotation.x = tilt;
+    const mats: THREE.MeshBasicMaterial[] = [];
+    const sword = this.spectralSword(mats);
+    sword.scale.setScalar(scale);
+    pivot.add(sword);
+    root.add(pivot);
+    this.scene.add(root);
+    for (const m of mats) m.userData.baseOpacity = m.opacity;
+    this.slashes.push({
+      root,
+      sword,
+      mats,
+      born: performance.now(),
+      life: lifeMs,
+      x,
+      y,
+      z,
+      dx,
+      dz,
+      travel,
+      scale,
+      yaw,
+      color,
+    });
+    this.slashStreak(x, y, z, yaw, color, travel + 0.5, streakLife, 0.9);
+  }
+
+  /** Charged finisher impact: the established seven-cut burst on the target. */
+  private finisherFlurry(x: number, z: number, dir: number): void {
+    for (let i = 0; i < 7; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const yaw = dir + (i - 3) * 0.46 + (i % 2 === 0 ? 0.12 : -0.12) + side * 0.95;
+      const y = 0.8 + ((i * 37) % 5) * 0.16;
+      this.later(i * 0.034, () => {
+        this.ghostSlash(x, z, yaw, -0.38 * side, 150, 1.2, 1.0, 0.38, y, 0xeaf6ff);
+      });
+    }
+    this.waves.spawn(x, z, 0xeaf6ff, 0.45, 3.0, 0.4, 0.75);
+    this.waves.spawn(x, z, 0x3aa8ff, 0.3, 2.0, 0.3, 0.55);
+    this.glows.spawn(x, 1.05, z, 0xffffff, 3.2, 0.22, 0.9);
+    this.fx.burst(x, 1.0, z, {
+      count: 16,
+      color: 0xeaf6ff,
+      speed: 7.5,
+      life: 0.4,
+      size: 0.4,
+      gravity: 10,
+      up: 1.8,
+    });
+    this.shakeAt(x, z, 0.2);
+  }
+
+  /** Tween ghost slashes: sweep across the hit point, fade, then dispose. */
+  private updateSwordSlashes(now: number): void {
+    for (let i = this.slashes.length - 1; i >= 0; i--) {
+      const s = this.slashes[i];
+      const k = (now - s.born) / s.life;
+      if (k >= 1) {
+        this.scene.remove(s.root);
+        for (const m of s.mats) m.dispose();
+        this.slashes.splice(i, 1);
+        continue;
+      }
+      const off = (k * 2 - 1) * s.travel;
+      s.root.position.set(s.x + s.dx * off, s.y, s.z + s.dz * off);
+      s.root.rotation.y = s.yaw + (k - 0.5) * 0.3;
+      s.sword.scale.setScalar(s.scale * (0.7 + 0.3 * Math.min(1, k / 0.3)));
+      const fade = k < 0.22 ? k / 0.22 : 1 - (k - 0.22) / 0.78;
+      for (const m of s.mats) {
+        m.opacity = (m.userData.baseOpacity as number) * Math.max(0, fade);
+      }
+    }
+  }
+
+  private hitFx(
+    ability: string,
+    x: number,
+    z: number,
+    heavy = false,
+    step?: number,
+    dir = 0,
+  ): void {
     const color = ability ? this.colorOf(ability) : 0xffb057;
     switch (ability) {
       case 'sword_basic':
+        if (step === 0 || step === 1) {
+          const yaw = dir + (step === 0 ? -0.95 : 0.95);
+          this.ghostSlash(x, z, yaw, step === 0 ? 0.38 : -0.38, 170, 1.7, 1.4, 0.48, 1.1);
+          this.fx.burst(x, 1.0, z, {
+            count: 7,
+            color: 0xeaf6ff,
+            speed: 6.5,
+            life: 0.3,
+            size: 0.34,
+            gravity: 9,
+            up: 1.6,
+          });
+          this.waves.spawn(x, z, 0x9fdcff, 0.35, 1.5, 0.26, 0.55);
+          this.glows.spawn(x, 1.0, z, 0xdff4ff, 1.8, 0.14, 0.6);
+          this.shakeAt(x, z, 0.05);
+          break;
+        }
+        if (step === 2) {
+          this.ghostSlash(x, z, dir + 0.95, -0.38, 160, 1.6, 1.5, 0.5, 1.1, 0xeaf6ff);
+          this.waves.spawn(x, z, 0xeaf6ff, 0.5, 2.3, 0.32, 0.65);
+          this.waves.spawn(x, z, 0x3aa8ff, 0.28, 1.5, 0.24, 0.5);
+          this.glows.spawn(x, 1.05, z, 0xffffff, 2.8, 0.18, 0.8);
+          this.fx.burst(x, 1.05, z, {
+            count: 14,
+            color: 0xeaf6ff,
+            speed: 8.5,
+            life: 0.4,
+            size: 0.42,
+            gravity: 10,
+            up: 1.6,
+          });
+          this.shakeAt(x, z, 0.16);
+          break;
+        }
+        if (step === 3 || heavy) {
+          this.finisherFlurry(x, z, dir);
+          break;
+        }
         this.fx.burst(x, 1.0, z, {
-          count: heavy ? 9 : 6,
+          count: 6,
           color: 0xeaf6ff,
-          speed: heavy ? 8 : 6.5,
+          speed: 6.5,
           life: 0.3,
           size: 0.34,
           gravity: 9,
           up: 1.6,
         });
-        this.waves.spawn(x, z, 0x9fdcff, heavy ? 0.65 : 0.4, heavy ? 2.4 : 1.6, 0.3, 0.6);
-        this.glows.spawn(x, 1.0, z, 0xdff4ff, heavy ? 2.8 : 1.8, 0.16, 0.65);
-        this.shakeAt(x, z, heavy ? 0.16 : 0.06);
+        this.waves.spawn(x, z, 0x9fdcff, 0.4, 1.6, 0.3, 0.6);
+        this.glows.spawn(x, 1.0, z, 0xdff4ff, 1.8, 0.16, 0.65);
+        this.shakeAt(x, z, 0.06);
         break;
       case 'unarmed_basic':
         this.fx.burst(x, 0.9, z, {
@@ -2243,22 +2617,58 @@ void main() {
     bone.add(holder);
   }
 
+  private addSwingTip(v: PlayerVisual, obj: THREE.Object3D): void {
+    v.swingTips.push({
+      obj,
+      at: 0,
+      x: 0,
+      y: 0,
+      z: 0,
+      lx: 0,
+      ly: 0,
+      lz: 0,
+    });
+  }
+
   private attachWeapons(v: PlayerVisual, model: THREE.Group): void {
     const kind: WeaponKind | undefined = KIT_WEAPON[v.kit];
     if (!kind) return;
     const right = model.getObjectByName('hand_r');
     const left = model.getObjectByName('hand_l');
     if (kind === 'sword') {
-      this.mountProp(right, buildSwordProp(), 0.8, 0.06, Math.PI / 2);
+      const sword = buildSwordProp();
+      this.mountProp(right, sword, 0.8, 0.06, Math.PI / 2);
+      const tip = new THREE.Object3D();
+      tip.position.y = 1.15;
+      sword.add(tip);
+      this.addSwingTip(v, tip);
+      v.trailCore = 0xf2f9ff;
+      v.trailGlow = 0x9fdcff;
       return;
     }
     if (kind === 'hammer') {
-      this.mountProp(right, buildHammerProp(), 0.65, 0.08, Math.PI / 2);
-      this.mountProp(left, buildHammerProp(), 0.65, 0.08, Math.PI / 2);
+      const rh = buildHammerProp();
+      const lh = buildHammerProp();
+      this.mountProp(right, rh, 0.65, 0.08, Math.PI / 2);
+      this.mountProp(left, lh, 0.65, 0.08, Math.PI / 2);
+      const rt = new THREE.Object3D();
+      rt.position.y = 0.98;
+      rh.add(rt);
+      const lt = new THREE.Object3D();
+      lt.position.y = 0.98;
+      lh.add(lt);
+      this.addSwingTip(v, rt);
+      this.addSwingTip(v, lt);
+      v.trailCore = 0xffe6a0;
+      v.trailGlow = 0xf2b632;
       return;
     }
     this.mountProp(right, buildGauntletProp(), 1.0, 0);
     this.mountProp(left, buildGauntletProp(), 1.0, 0);
+    if (right) this.addSwingTip(v, right);
+    if (left) this.addSwingTip(v, left);
+    v.trailCore = 0xffe9a8;
+    v.trailGlow = 0xff6a1f;
   }
 
   private ensure(id: string, kit: string): PlayerVisual {
@@ -2374,6 +2784,11 @@ void main() {
       castFxAt: 0,
       sustainT: 0,
       combo: 0,
+      swingOn: false,
+      swingTips: [],
+      trailCore: 0xf2f9ff,
+      trailGlow: 0x9fdcff,
+      deliveryMode: '',
       statusText,
       statusTextMat,
       statusLabel: '',
@@ -2578,6 +2993,7 @@ void main() {
   }
 
   private disposeVisual(v: PlayerVisual): void {
+    this.clearDelivery(v);
     this.scene.remove(v.group);
     this.freeBarSlot(v.barIndex);
     this.freeShadowSlot(v.shadowIndex);
@@ -2674,6 +3090,8 @@ void main() {
     if (!pose.alive) {
       if (!a.dead) {
         a.dead = true;
+        v.swingOn = false;
+        this.clearDelivery(v);
         this.playDeath(v);
       }
       if (v.model) {
@@ -2763,6 +3181,7 @@ void main() {
     if (!a) return;
 
     if (!cast) {
+      this.clearDelivery(v);
       if (a.castAbility) {
         a.castAbility = '';
         a.castPhase = '';
@@ -2771,6 +3190,9 @@ void main() {
           if (castAction && a.oneShot === castAction) this.stopOneShot(v);
         }
         a.castClip = '';
+      }
+      if (v.swingOn) {
+        v.swingOn = false;
       }
       if (model) {
         if (model.rotation.y !== 0) model.rotation.y = 0;
@@ -2781,10 +3203,32 @@ void main() {
     }
 
     const def = this.defOf(cast.ability);
-    if (a.castAbility !== cast.ability) {
+    if (def && cast.ability === 'sword_flying_blade') this.updateDelivery(v, cast, def);
+    else this.clearDelivery(v);
+    const newCast = a.castAbility !== cast.ability;
+    if (newCast) {
       a.castAbility = cast.ability;
       a.castPhase = '';
       a.castClip = '';
+      v.swingOn = false;
+    }
+    if (newCast && def && cast.ability === 'fire_bind') {
+      const ox = v.group.position.x;
+      const oz = v.group.position.z;
+      const dx = cast.x - ox;
+      const dz = cast.z - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.05) {
+        const windup = 'timeline' in def ? def.timeline.windup : 0.3;
+        const hitAt = def.hits[0]?.at ?? 0.15;
+        this.launchSnake(
+          ox,
+          oz,
+          Math.atan2(dx, dz),
+          Math.min(dist, def.range),
+          Math.max(0.12, windup + hitAt),
+        );
+      }
     }
     if (a.castPhase !== cast.phase) {
       a.castPhase = cast.phase;
@@ -2808,10 +3252,14 @@ void main() {
       if (clip) {
         this.playOneShot(v, clip);
         a.castClip = clip;
+        if (basic && v.swingTips.length > 0) {
+          v.swingOn = true;
+          for (const tip of v.swingTips) tip.at = 0;
+        }
         // Play the swing inside its phase instead of letting a long clip get
         // cut off at active; that mismatch read as a delayed, mushy attack.
         if (def) {
-          const phaseSec = phaseTicks(def, cast.phase) / TICK_RATE;
+          const phaseSec = phaseTicks(def, cast.phase, cast.step ?? 0) / TICK_RATE;
           const action = a.oneShots.get(clip);
           if (action && phaseSec > 0.02) {
             action.timeScale = Math.min(2.4, Math.max(0.9, action.getClip().duration / phaseSec));
@@ -2830,7 +3278,7 @@ void main() {
         model.rotation.y = a.spinAngle % (Math.PI * 2);
       }
       if (def.anim.arc) {
-        const total = phaseTicks(def, 'active');
+        const total = phaseTicks(def, 'active', cast.step ?? 0);
         const progress = Math.min(1, Math.max(0, 1 - cast.ticks / total));
         model.position.y = a.baseY + def.anim.arc * Math.sin(Math.PI * progress);
       }
@@ -2839,6 +3287,88 @@ void main() {
       if (model.position.y !== a.baseY) model.position.y = a.baseY;
       a.spinAngle = 0;
     }
+  }
+
+  private clearDelivery(v: PlayerVisual): void {
+    if (!v.deliverySword) return;
+    this.scene.remove(v.deliverySword);
+    this.disposeLoose(v.deliverySword);
+    v.deliverySword = undefined;
+    v.deliveryBlade = undefined;
+    v.deliveryMode = '';
+  }
+
+  private makeDelivery(v: PlayerVisual, x: number, z: number): void {
+    const blade = buildSwordProp();
+    blade.scale.set(1.05, 1.7, 0.55);
+    const group = new THREE.Group();
+    group.add(blade);
+    const glow = this.effectGlow(0xdff4ff, 0.9, 0.3);
+    glow.position.y = 0.9;
+    group.add(glow);
+    group.position.set(x, 0.15, z);
+    group.rotation.y = Math.atan2(v.group.position.x - x, v.group.position.z - z);
+    this.scene.add(group);
+    v.deliverySword = group;
+    v.deliveryBlade = blade;
+  }
+
+  /**
+   * Skill 1: sword shoots up from the caster's body and vanishes (tip up).
+   * On active, a fresh sword drops straight down (tip down) at the aim point.
+   */
+  private updateDelivery(
+    v: PlayerVisual,
+    cast: NonNullable<Pose['cast']>,
+    def: CastDef,
+  ): void {
+    const tipLen = 1.19 * 1.7;
+    const mode = cast.phase === 'windup' ? 'rise' : cast.phase === 'active' ? 'drop' : '';
+    if (!mode) {
+      this.clearDelivery(v);
+      return;
+    }
+    if (v.deliveryMode !== mode || !v.deliverySword || !v.deliveryBlade) {
+      this.clearDelivery(v);
+      if (mode === 'rise') this.makeDelivery(v, v.group.position.x, v.group.position.z);
+      else this.makeDelivery(v, cast.x, cast.z);
+      v.deliveryMode = mode;
+      this.groundRings.spawn(
+        cast.x,
+        cast.z,
+        0.5,
+        def.hits[0]?.radius ?? 2,
+        this.colorOf(cast.ability),
+        0.55,
+        0.8,
+      );
+    }
+    const group = v.deliverySword;
+    const blade = v.deliveryBlade;
+    if (!group || !blade) return;
+    if (mode === 'rise') {
+      const total = Math.max(1, phaseTicks(def, 'windup'));
+      const k = Math.max(0, Math.min(1, 1 - cast.ticks / total));
+      const ease = 1 - (1 - k) * (1 - k);
+      group.position.y = 0.15 + (7.5 - 0.15) * ease;
+      blade.rotation.z = 0;
+      return;
+    }
+    const hitAt = Math.max(0.05, def.hits[0]?.at ?? 0.3);
+    const activeTotal = Math.max(1, phaseTicks(def, 'active'));
+    const hitTicks = Math.max(1, Math.round(hitAt * TICK_RATE));
+    const elapsed = Math.max(0, activeTotal - cast.ticks);
+    const k = Math.max(0, Math.min(1, elapsed / hitTicks));
+    if (k >= 1) {
+      this.clearDelivery(v);
+      return;
+    }
+    group.position.set(
+      cast.x,
+      tipLen + (7.0 - tipLen) * (1 - k) * (1 - k),
+      cast.z,
+    );
+    blade.rotation.z = Math.PI;
   }
 
   private loopTo(v: PlayerVisual, clip: string): void {
@@ -3004,7 +3534,7 @@ void main() {
       v.barFill.visible = false;
       return;
     }
-    const total = phaseTicks(def, cast.phase);
+    const total = phaseTicks(def, cast.phase, cast.step ?? 0);
     const progress = Math.min(1, Math.max(0, 1 - cast.ticks / total));
     const full = v.barY + 0.95;
     v.barBg.visible = true;
@@ -3270,6 +3800,81 @@ void main() {
     }
 
     if (v.anim) this.animate(v, pose, dt);
+    this.swingTrail(v);
+  }
+
+  /**
+   * Bone-accurate weapon swing trail: samples every attached weapon tip and
+   * emits a ribbon segment only when that tip moves relative to the character,
+   * so walking never paints a slash.
+   */
+  private swingTrail(v: PlayerVisual): void {
+    if (!v.swingOn || v.swingTips.length === 0 || !v.anim || v.anim.dead) return;
+    const now = performance.now();
+    const core = v.trailCore;
+    const glow = v.trailGlow;
+    for (const tip of v.swingTips) {
+      tip.obj.getWorldPosition(this.swingTipWorld);
+      this.swingTipLocal.copy(this.swingTipWorld);
+      v.group.worldToLocal(this.swingTipLocal);
+      const lx = this.swingTipLocal.x;
+      const ly = this.swingTipLocal.y;
+      const lz = this.swingTipLocal.z;
+      if (tip.at === 0) {
+        tip.at = now;
+        tip.x = this.swingTipWorld.x;
+        tip.y = this.swingTipWorld.y;
+        tip.z = this.swingTipWorld.z;
+        tip.lx = lx;
+        tip.ly = ly;
+        tip.lz = lz;
+        continue;
+      }
+      if (now - tip.at < 16) continue;
+      tip.at = now;
+      const ddx = lx - tip.lx;
+      const ddy = ly - tip.ly;
+      const ddz = lz - tip.lz;
+      // Ignore body translation: only weapon movement in character space cuts.
+      if (ddx * ddx + ddy * ddy + ddz * ddz < 0.0025) continue;
+      const tx = this.swingTipWorld.x;
+      const ty = this.swingTipWorld.y;
+      const tz = this.swingTipWorld.z;
+      const sx = tx - tip.x;
+      const sz = tz - tip.z;
+      const len = Math.hypot(sx, sz);
+      const ox = len > 1e-4 ? (-sz / len) * 0.04 : 0;
+      const oz = len > 1e-4 ? (sx / len) * 0.04 : 0;
+      this.strips.add(tip.x, tip.y, tip.z, tx, ty, tz, core, 0.95, 0.26);
+      this.strips.add(
+        tip.x + ox,
+        tip.y - 0.03,
+        tip.z + oz,
+        tx + ox,
+        ty - 0.03,
+        tz + oz,
+        glow,
+        0.6,
+        0.3,
+      );
+      this.strips.add(
+        tip.x - ox,
+        tip.y - 0.06,
+        tip.z - oz,
+        tx - ox,
+        ty - 0.06,
+        tz - oz,
+        glow,
+        0.4,
+        0.34,
+      );
+      tip.x = tx;
+      tip.y = ty;
+      tip.z = tz;
+      tip.lx = lx;
+      tip.ly = ly;
+      tip.lz = lz;
+    }
   }
 
   private spawnEffect(id: number, pose: EffectPose): EffectVisual {
@@ -3290,6 +3895,7 @@ void main() {
       radius: pose.radius,
       delay: pose.delay,
       initialDelay: pose.delay,
+      step: pose.step,
       trail: 0,
       impacted: false,
       late: false,
@@ -3386,6 +3992,38 @@ void main() {
     }
 
     if (pose.ability === 'sword_basic') {
+      if (pose.step === 2) {
+        // Third hit: a compact, flat spectral greatsword flying tip-first.
+        const sword = this.spectralGreatsword();
+        v.root.add(sword);
+        v.mesh = sword;
+        v.root.add(this.effectGlow(0x9fdcff, 1.0, 0.25));
+        v.root.position.y = 1.0;
+        return;
+      }
+      if (pose.step === 3) {
+        // Finisher delivery: a clean white blade streak; the cluster appears on hit.
+        const mesh = new THREE.Mesh(GEO.blade, this.effectMaterial(0xf2f9ff, 0.95));
+        mesh.rotation.x = Math.PI / 2;
+        mesh.scale.set(3.0, 2.8, 0.55);
+        v.root.add(mesh);
+        v.mesh = mesh;
+        v.root.add(this.effectGlow(0xdff4ff, 1.3, 0.4));
+        v.root.position.y = 1.0;
+        return;
+      }
+      if (pose.step === 0 || pose.step === 1) {
+        // Fast hits: a thin spectral blade streak; the X appears at the hits.
+        const mesh = new THREE.Mesh(GEO.blade, this.effectMaterial(0xeaf6ff, 0.9));
+        mesh.rotation.x = Math.PI / 2;
+        mesh.scale.set(1.5, 2.4, 0.6);
+        v.root.add(mesh);
+        v.mesh = mesh;
+        v.root.add(this.effectGlow(0x9fdcff, 1.3, 0.5));
+        v.root.position.y = 0.95;
+        return;
+      }
+      // Charged finisher / legacy unstepped basics: heavy crescent telegraph.
       const mesh = new THREE.Mesh(GEO.crescent, this.effectMaterial(0xdff4ff, 0.95));
       mesh.rotation.x = -Math.PI / 2;
       mesh.rotation.z = -Math.PI / 2;
@@ -3410,13 +4048,6 @@ void main() {
     const def = this.defOf(pose.ability);
     const hit = def?.hits[0];
     if (pose.ability === 'sword_flying_blade') {
-      const sword = buildSwordProp();
-      sword.scale.setScalar(1.7);
-      const holder = new THREE.Group();
-      holder.add(sword);
-      holder.position.y = 3;
-      v.root.add(holder);
-      v.mesh = holder;
       this.groundRings.spawn(pose.x, pose.z, 0.5, pose.radius, v.color, 0.65, 0.5);
       return;
     }
@@ -3548,7 +4179,16 @@ void main() {
       this.strips.add(v.px, 1.05, v.pz, v.x, 1.05, v.z, 0xdff4ff, 0.9, 0.22);
       this.strips.add(v.px, 0.75, v.pz, v.x, 0.75, v.z, 0x3aa8ff, 0.65, 0.32);
     } else if (v.ability === 'sword_basic') {
-      this.strips.add(v.px, 0.9, v.pz, v.x, 0.9, v.z, 0x9fdcff, 0.7, 0.14);
+      if (v.step === 2) {
+        // Flat greatsword trail: two lines on the blade's actual plane.
+        this.strips.add(v.px, 1.0, v.pz, v.x, 1.0, v.z, 0xf2f9ff, 0.9, 0.22);
+        this.strips.add(v.px, 0.9, v.pz, v.x, 0.9, v.z, 0x3aa8ff, 0.55, 0.3);
+      } else if (v.step === 3) {
+        this.strips.add(v.px, 1.0, v.pz, v.x, 1.0, v.z, 0xf2f9ff, 1.1, 0.22);
+        this.strips.add(v.px, 0.8, v.pz, v.x, 0.8, v.z, 0x9fdcff, 0.8, 0.3);
+      } else {
+        this.strips.add(v.px, 0.9, v.pz, v.x, 0.9, v.z, 0x9fdcff, 0.7, 0.14);
+      }
     } else {
       v.trail -= dt;
       if (v.trail <= 0) {
@@ -3738,15 +4378,41 @@ void main() {
     this.scene.remove(v.root);
     this.disposeLoose(v.root);
     if (v.kind === 'projectile') {
-      this.fx.burst(v.x, v.root.position.y, v.z, {
-        count: 6,
-        color: v.color,
-        speed: 3.5,
-        life: 0.28,
-        size: 0.34,
-        gravity: 5,
-        up: 0.8,
-      });
+      if (v.ability === 'sword_basic' && v.step === 2) {
+        // The piercing greatsword ends with a much bigger detonation than the
+        // generic projectile puff.
+        this.waves.spawn(v.x, v.z, 0xeaf6ff, 0.55, 3.4, 0.45, 0.85);
+        this.waves.spawn(v.x, v.z, 0x3aa8ff, 0.35, 2.3, 0.34, 0.6);
+        this.glows.spawn(v.x, v.root.position.y, v.z, 0xdff4ff, 4.2, 0.24, 0.8);
+        this.fx.burst(v.x, v.root.position.y, v.z, {
+          count: 20,
+          color: 0xeaf6ff,
+          speed: 8,
+          life: 0.45,
+          size: 0.45,
+          gravity: 10,
+          up: 1.6,
+        });
+        this.fx.burst(v.x, v.root.position.y, v.z, {
+          count: 10,
+          color: 0x3aa8ff,
+          speed: 5,
+          life: 0.55,
+          size: 0.5,
+          gravity: 13,
+        });
+        this.shakeAt(v.x, v.z, 0.16);
+      } else {
+        this.fx.burst(v.x, v.root.position.y, v.z, {
+          count: 6,
+          color: v.color,
+          speed: 3.5,
+          life: 0.28,
+          size: 0.34,
+          gravity: 5,
+          up: 0.8,
+        });
+      }
     }
     this.effects.delete(v.id);
   }
@@ -3826,28 +4492,21 @@ void main() {
       const dist = travel.distance * (1 - (1 - k) * (1 - k));
       const nx = travel.ox + travel.dx * dist;
       const nz = travel.oz + travel.dz * dist;
-      const y = travel.kind === 'blade' ? 1.0 + Math.sin(Math.PI * k) * 1.0 : 0.95;
+      const y = 0.95;
       travel.group.position.set(nx, y, nz);
-      if (travel.kind === 'blade') {
-        travel.spin += dt * 14;
-        travel.group.rotation.y = travel.spin;
-        this.strips.add(travel.px, y, travel.pz, nx, y, nz, 0xdff4ff, 0.9, 0.22);
-        this.strips.add(travel.px, y - 0.2, travel.pz, nx, y - 0.2, nz, 0x3aa8ff, 0.6, 0.3);
-      } else {
-        const wobble = Math.sin(now * 22) * 0.25;
-        this.strips.add(
-          travel.px + travel.dz * wobble,
-          y,
-          travel.pz - travel.dx * wobble,
-          nx + travel.dz * wobble,
-          y + Math.cos(now * 18) * 0.15,
-          nz - travel.dx * wobble,
-          0xff6a1f,
-          0.85,
-          0.12,
-        );
-        if (Math.random() < 0.5) this.fx.trail(nx, y, nz, 0xff6a1f, 0.35);
-      }
+      const wobble = Math.sin(now * 22) * 0.25;
+      this.strips.add(
+        travel.px + travel.dz * wobble,
+        y,
+        travel.pz - travel.dx * wobble,
+        nx + travel.dz * wobble,
+        y + Math.cos(now * 18) * 0.15,
+        nz - travel.dx * wobble,
+        0xff6a1f,
+        0.85,
+        0.12,
+      );
+      if (Math.random() < 0.5) this.fx.trail(nx, y, nz, 0xff6a1f, 0.35);
       travel.px = nx;
       travel.pz = nz;
     }
@@ -3877,6 +4536,7 @@ void main() {
     dt: number,
   ): void {
     const now = performance.now();
+    this.flushBasicFx(now);
     // Hitstop is display-only: the simulation keeps its real tick rate, but
     // animation, particles and trails almost stop for a few frames.
     const fdt = now < this.hitStopUntil ? dt * 0.05 : dt;
@@ -3944,6 +4604,7 @@ void main() {
         0.62 + 0.18 * Math.sin(nowMs * 0.006);
     }
 
+    this.updateSwordSlashes(nowMs);
     this.paintEffects(effects, fdt);
     this.updateFxTimers(now / 1000);
     this.updateTransients(now / 1000, fdt);
@@ -3999,6 +4660,7 @@ void main() {
   }
 
   reset(): void {
+    this.pendingBasicFx.length = 0;
     for (const [, v] of this.meshes) this.disposeVisual(v);
     this.meshes.clear();
     this.lastSeen.clear();
@@ -4025,6 +4687,12 @@ void main() {
       ghost.mat.dispose();
     }
     this.ghosts = [];
+
+    for (const slash of this.slashes) {
+      this.scene.remove(slash.root);
+      for (const m of slash.mats) m.dispose();
+    }
+    this.slashes = [];
 
     for (const coil of this.coils) {
       this.scene.remove(coil.mesh);

@@ -88,14 +88,14 @@ Ramp theo khoảng cách: `giá trị = base + (đích − base) × min(d / rang
 
 ### Đánh thường — combo vũ khí
 
-Đánh thường **không phải skill**: không hồi chiêu, không GCD. Mỗi lần bấm ra một đòn; giữ nút thì combo 4 nhịp tự lặp; bấm sớm trong 0,25s được nhớ và nối nhịp sau. Ngừng 1s thì về nhịp 1. Đứng lại khi vung; sau khi trúng có thể di chuyển hoặc bấm skill để cắt phần thu đòn, nhưng nhịp sau không bao giờ bắt đầu sớm hơn **chu kỳ** tính từ đầu nhịp trước. Tự quay mặt về địch gần nhất trong tầm; không có địch thì đánh theo hướng nhìn. Windup 0,08–0,12s, active 0,05s.
+Đánh thường **không phải skill**: không hồi chiêu, không GCD. Mỗi lần bấm ra một đòn; giữ nút thì combo 4 nhịp tự lặp: **3 nhịp đầu rất nhanh**, **nhịp 4 tụ lực** rồi tung đòn nặng; bấm sớm trong 0,25s được nhớ để nối nhịp sau. Ngừng 1s thì về nhịp 1. Đứng lại khi vung; sau khi trúng có thể di chuyển hoặc bấm skill để cắt phần thu đòn, nhưng nhịp sau không bao giờ bắt đầu sớm hơn **chu kỳ** của nhịp trước. Tự quay mặt về địch gần nhất trong tầm; không có địch thì đánh theo hướng nhìn. Ba nhịp nhanh có windup 0,05–0,07s, active 0,04–0,05s; nhịp cuối tụ lực 0,30–0,36s, active 0,06–0,07s.
 
-| Vũ khí | Tầm | Chu kỳ | Sát thương nhịp 1–4 (% ATK) |
-|---|---|---|---|
-| Tay không | 2,5m | 0,4s | 20 / 20 / 25 / 31 |
-| Kiếm | 11m | 0,5s | 40 / 40 / 50 / 70 |
-| Song chùy | 4m | 0,6s | 50 / 50 / 60 / 80 |
-| Hỏa chưởng | 5m | 0,45s | 40 / 40 / 45 / 55 |
+| Vũ khí | Tầm | 3 nhịp nhanh | Nhịp cuối | Sát thương nhịp 1–4 (% ATK) |
+|---|---|---|---|---|
+| Tay không | 2,5m | 0,24s | 0,70s (tụ lực 0,30s) | 13 / 13 / 16 / 48 |
+| Kiếm | 11m | 0,26s | 0,72s (tụ lực 0,32s) | 24 / 24 / 27 / 85 |
+| Song chùy | 4m | 0,30s | 0,80s (tụ lực 0,36s) | 30 / 30 / 36 / 90 |
+| Hỏa chưởng | 5m | 0,26s | 0,70s (tụ lực 0,30s) | 26 / 26 / 32 / 78 |
 
 Tay không: chỉ có combo, không có skill; HP 1000, ATK 100, tốc 5,2.
 
@@ -111,7 +111,7 @@ Màu lam `#3AA8FF` / trắng `#EAF6FF`. **HP 1000 · ATK 100 · tốc 5**.
 
 | | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
 |---|---|---|---|---|---|---|---|
-| LMB | Lưu Vân Kiếm | projectile r1 | 11m | 0,5s | 40/40/50/70% | 0,1/0,05/0,35 | 4 nhịp, mỗi nhịp phóng kiếm khí; nhịp 4 nặng |
+| LMB | Lưu Vân Kiếm | projectile r1 | 11m | 0,26s ×3 / 0,72s | 24/24/27/85% | 0,05/0,04/0,17 ×3; 0,32/0,06/0,34 | 3 nhịp nhanh phóng kiếm khí; nhịp cuối tụ lực, kiếm khí r1,5 nhanh hơn |
 | 1 | Kinh Hồng Phi Kiếm | circle r2 | 12m | 12s | 180% | 0,4/0,35/0,3 | 30% choáng 1s; trúng ở 0,3s active |
 | 2 | Lưỡng Nghi Chấn | circle r3 | 11m | 10s | 2×110% | 0,5/0,5/0,35 | Hai đợt tại 0s và 0,4s; mỗi đợt 25% choáng 1s |
 | 3 | Thái Hư Hộ Thể | self | — | 20s | — | 0,15/5/0,15 | Khiên 25% HP tối đa trong 5s; không khóa hành động |
@@ -123,7 +123,7 @@ Màu vàng `#F2B632` / đỏ đất `#B5482A`. **HP 1300 · ATK 100 · tốc 5**
 
 | | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
 |---|---|---|---|---|---|---|---|
-| LMB | Khai Sơn Chùy | cone 90° r4 | 4m | 0,6s | 50/50/60/80% | 0,12/0,05/0,43 | 4 nhịp; ngừng 1s về nhịp 1 |
+| LMB | Khai Sơn Chùy | cone 90° r4 | 4m | 0,30s ×3 / 0,80s | 30/30/36/90% | 0,07/0,05/0,18 ×3; 0,36/0,07/0,37 | 3 nhịp nhanh; nhịp cuối tụ lực, quét 110° r4,5; ngừng 1s về nhịp 1 |
 | 1 | Lôi Đình Giáng Thế | circle r2 | 11m | 9s | 170% | 0,2/0,5/0,35 | Nhảy parabol 11m; định thân mục tiêu chính 1s |
 | 2 | Cuồng Phong Loạn Vũ | circle r3,2 quanh thân | — | 12s | 6×50% | 0,2/3/0,4 | Mỗi 0,5s; di chuyển 60% tốc; choáng thì ngắt |
 | 3 | Bất Hoại Kim Thân | self | — | 20s | — | 0,3/6/0,1 | Giảm 35% sát thương nhận 6s + hồi ngay 10% HP; không khóa hành động |
@@ -135,7 +135,7 @@ Màu cam `#FF6A1F` / đỏ `#D7261E`. **HP 1100 · ATK 100 · tốc 5,3**.
 
 | | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
 |---|---|---|---|---|---|---|---|
-| LMB | Liệt Diễm Chưởng | cone 70° r5 | 5m | 0,45s | 40/40/45/55% | 0,1/0,05/0,3 | 4 nhịp chưởng luân phiên; nhịp 4 nặng |
+| LMB | Liệt Diễm Chưởng | cone 70° r5 | 5m | 0,26s ×3 / 0,70s | 26/26/32/78% | 0,05/0,04/0,17 ×3; 0,30/0,06/0,34 | 3 nhịp nhanh; nhịp cuối tụ lực, chưởng lửa 80° r5,5 |
 | 1 | Ngũ Long Phá Không | 5 projectile, xòe 60° | 11m | 9s | 70%/rồng | 0,45/0,5/0,35 | Xuyên thấu; tối đa 3 rồng mỗi địch; chậm 30% 1,5s |
 | 2 | Hỏa Xà Triền Thân | target r0,9 | 9m | 14s | 120% | 0,3/0,2/0,3 | Định thân 2s + chậm 30% 2s |
 | 3 | Túy Ảnh Mê Tung | self | — | 18s | — | 0,4/8/0 | +30% tốc và +35% né trong 8s; không khóa hành động |
@@ -145,7 +145,7 @@ Màu cam `#FF6A1F` / đỏ `#D7261E`. **HP 1100 · ATK 100 · tốc 5,3**.
 
 Mục tiêu: trận 1v1 kéo dài **8–15s**, mỗi cặp thắng **45–55%**.
 
-- DPS đánh thường trên giấy: Kiếm 100, Chùy 111, Hỏa 112 (kiếm thấp vì đánh xa).
+- DPS đánh thường trên giấy (tính cả nhịp tụ lực): Kiếm ~107, Chùy ~109, Hỏa ~110 (kiếm thấp vì đánh xa); tay không ~63.
 - Hỏa có trần sát thương cao nhất khi địch đứng trong trận lửa; giảm trận còn 35%/nhịp nếu thắng quá nhiều.
 - Chùy yếu khi bị thả diều; giảm hồi Lôi Đình Giáng Thế còn 9s nếu thua nhiều.
 - Kiếm khó áp sát; giảm tầm đánh thường còn 7 nếu cần.

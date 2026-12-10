@@ -13,9 +13,9 @@ Battle royale **top-down 3D chạy trên trình duyệt**, phong cách Liên Qu�
 
 - 20 slot/trận; người vào lobby được xếp ngẫu nhiên vào vòng spawn, bot tự lấp đủ 20.
 - Không có máy bay/nhảy dù: spawn trực tiếp trên mặt đất, **bắt đầu tay không**.
-- 3 bộ vũ khí: **Thái Hư Kiếm Tông** (kiếm), **Hám Sơn Chùy Môn** (song chùy), **Xích Diễm Long Bang** (hỏa chưởng) — mỗi bộ 1 đánh thường combo 4 nhịp + 4 kỹ năng chủ động; dữ liệu nằm trong `packages/sim/src/kits.ts`.
+- 3 bộ vũ khí: **Thái Hư Kiếm Tông** (kiếm), **Hám Sơn Chùy Môn** (song chùy), **Xích Diễm Long Bang** (hỏa chưởng) — mỗi bộ 1 đánh thường 3 nhịp nhanh + nhịp cuối tụ lực + 4 kỹ năng chủ động; dữ liệu nằm trong `packages/sim/src/kits.ts`.
 - Nhặt vũ khí dưới đất bằng `V` (1 giây): nhận cả animation set + skill; HP giữ % và cooldown đi theo món đồ.
-- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ `LMB`/`Space`, tự đi vào tầm nếu địch ở rìa; combo 4 nhịp, buffer 0,25s, không hồi chiêu/GCD.
+- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ `LMB`/`Space`, tự đi vào tầm nếu địch ở rìa; combo 3 nhịp nhanh + nhịp cuối tụ lực, buffer 0,25s, không hồi chiêu/GCD.
 - Nhân vật xoay theo hướng di chuyển hoặc hướng đánh, không xoay theo chuột; hover skill để xem mô tả.
 - Vòng bo theo mốc thời gian, sát thương tăng dần, sudden death.
 - Loot vũ khí/heal; đổi vũ khí mất 1 giây, bị đánh sẽ hủy; vũ khí rơi giữ cooldown.

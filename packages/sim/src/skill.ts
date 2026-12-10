@@ -141,16 +141,21 @@ export interface AbilityDef {
   color: string;
 }
 
+export interface BasicStepTiming {
+  /** Seconds from this swing's start to the earliest start of the next one. */
+  cycle: number;
+  timeline: Timeline;
+}
+
 export interface BasicDef {
   id: string;
   name: string;
   description: string;
   icon: string;
   range: number;
-  /** Seconds between hit starts; the anti-cancel cadence. */
-  cycle: number;
-  timeline: Timeline;
-  /** Four combo steps; the caster cycles through them. */
+  /** Per-combo-step timing; index matches `hits`. */
+  steps: BasicStepTiming[];
+  /** One hit per combo step; the caster cycles through them. */
   hits: HitDef[];
   /** Seconds of no attack before the combo returns to step 0. */
   comboReset: number;

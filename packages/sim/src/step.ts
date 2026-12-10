@@ -16,7 +16,7 @@ import {
   tryBasicAttack,
   tryCast,
 } from './abilities';
-import { KITS, abilityById, basicById } from './kits';
+import { KITS, abilityById, basicById, basicTiming } from './kits';
 import { zoneForTick } from './zone';
 import type { MoveDef } from './skill';
 import type { MapData, MatchState, PlayerInput, PlayerState, StepOptions } from './types';
@@ -207,16 +207,19 @@ function advanceCast(
       travelled = true;
     }
     if (c.ticks <= 0) {
+      const timing = basic ? basicTiming(basic, c.step) : null;
       c.phase = 'recovery';
       // The weapon cycle, not the clip fragment, decides when the swing ends.
-      c.ticks = basic
+      c.ticks = timing
         ? Math.max(
             0,
-            Math.ceil(basic.cycle * TICK_RATE) -
-              Math.ceil(basic.timeline.windup * TICK_RATE) -
-              Math.ceil(basic.timeline.active * TICK_RATE),
+            Math.ceil(timing.cycle * TICK_RATE) -
+              Math.ceil(timing.timeline.windup * TICK_RATE) -
+              Math.ceil(timing.timeline.active * TICK_RATE),
           )
-        : Math.ceil(def.timeline.recovery * TICK_RATE);
+        : ab
+          ? Math.ceil(ab.timeline.recovery * TICK_RATE)
+          : 0;
       if (c.ticks <= 0) p.cast = null;
     }
     return travelled;
