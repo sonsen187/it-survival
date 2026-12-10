@@ -81,10 +81,12 @@ export const ARENA: MapData = {
   boxes: BOXES,
   spawns: ring(12, 110),
   kitSpawns: [
-    { x: 70, z: -65, kit: 'hoa_linh' },
-    { x: 55, z: 80, kit: 'hoa_linh' },
-    { x: -65, z: -65, kit: 'hac_anh' },
-    { x: -40, z: 85, kit: 'hac_anh' },
+    { x: 70, z: -65, kit: 'thai_hu_kiem_tong' },
+    { x: 55, z: 80, kit: 'thai_hu_kiem_tong' },
+    { x: -65, z: -65, kit: 'ham_son_chuy_mon' },
+    { x: -40, z: 85, kit: 'ham_son_chuy_mon' },
+    { x: 60, z: 60, kit: 'xich_diem_long_bang' },
+    { x: -60, z: 60, kit: 'xich_diem_long_bang' },
   ],
   healSpawns: [
     { x: -60, z: -60 },

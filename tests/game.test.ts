@@ -1,25 +1,28 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  GCD,
+  KITS,
+  KIT_IDS,
   TICK_DT,
   TICK_RATE,
-  createMatch,
   createPlayer,
   damagePlayer,
+  healPlayer,
   stepEffects,
   stepMatch,
   stepPlayer,
   tryBasicAttack,
   tryCast,
-  zoneForTick,
-  type EffectState,
   type MapData,
   type MatchState,
   type PlayerInput,
+  type PlayerState,
+  type StepOptions,
 } from '@is/sim';
 import { Prediction } from '../apps/client/src/predict';
 
-const BASE_MAP: MapData = {
+const MAP: MapData = {
   size: 200,
   boxes: [],
   spawns: [{ x: 0, z: 0 }],
@@ -27,639 +30,955 @@ const BASE_MAP: MapData = {
   healSpawns: [],
 };
 
-function emptyMap(patch: Partial<MapData> = {}): MapData {
-  return { ...BASE_MAP, ...patch };
+function arena(entries: { kit: string; x?: number; z?: number }[]): MatchState {
+  const players = entries.map((e, i) => createPlayer(`p${i}`, e.x ?? 0, e.z ?? 0, e.kit));
+  return {
+    tick: 0,
+    players,
+    effects: [],
+    nextEffectId: 1,
+    loot: [],
+    nextLootId: 1,
+    ended: false,
+    winner: null,
+    hits: [],
+    kills: [],
+    actions: [],
+    castHits: {},
+  };
 }
 
-function stepEffectsUntilDone(state: MatchState, map: MapData): void {
-  for (let i = 0; i < 200 && state.effects.length > 0; i++) stepEffects(state, map);
+function input(p: PlayerState, patch: Partial<PlayerInput> = {}): PlayerInput {
+  return {
+    seq: p.ack + 1,
+    moveX: 0,
+    moveZ: 0,
+    aimX: p.x + Math.sin(p.yaw),
+    aimZ: p.z + Math.cos(p.yaw),
+    ...patch,
+  };
 }
 
-describe('loot: heal and kit swap', () => {
-  it('keeps a heal at full HP and consumes it below max', () => {
-    const map = emptyMap();
-    const state = createMatch(['a'], map);
-    const p = state.players[0];
-    state.loot.push({ id: state.nextLootId++, kind: 'heal', x: 0, z: 0 });
+function runTicks(m: MatchState, count: number, options: StepOptions = {}): void {
+  const opts: StepOptions = { zone: false, loot: false, end: false, ...options };
+  for (let i = 0; i < count; i++) {
+    const queues = new Map<string, PlayerInput[]>();
+    for (const p of m.players) queues.set(p.id, [input(p)]);
+    stepMatch(m, queues, MAP, opts);
+  }
+}
 
-    stepMatch(state, new Map(), map);
-    assert.equal(state.loot.length, 1, 'heal stays on the ground at full HP');
-    assert.equal(p.hp, p.maxHp);
+function stepActor(m: MatchState, p: PlayerState, count: number, patch: Partial<PlayerInput> = {}): void {
+  for (let i = 0; i < count; i++) {
+    stepPlayer(m, p, input(p, patch), MAP);
+    stepEffects(m, MAP);
+  }
+}
 
-    p.hp = 500;
-    stepMatch(state, new Map(), map);
-    assert.equal(state.loot.length, 0, 'heal is consumed below max HP');
-    assert.equal(p.hp, 800);
+function approx(actual: number, expected: number, epsilon = 1e-6): void {
+  assert.ok(
+    Math.abs(actual - expected) <= epsilon,
+    `expected ${actual} to be within ${epsilon} of ${expected}`,
+  );
+}
+
+function withRandom<T>(value: number, fn: () => T): T {
+  const original = Math.random;
+  Math.random = () => value;
+  try {
+    return fn();
+  } finally {
+    Math.random = original;
+  }
+}
+
+describe('cast lifecycle', () => {
+  it('cancels a windup on stun without starting the cooldown', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p = m.players[0];
+    assert.ok(tryCast(m, p, { slot: 0, x: 5, z: 0 }, MAP));
+    assert.equal(p.cast?.ability, 'sword_flying_blade');
+    assert.equal(p.cast?.phase, 'windup');
+    assert.equal(p.cast?.ticks, Math.ceil(0.4 * TICK_RATE));
+    assert.equal(p.cd[0], 0);
+    assert.equal(p.gcdTicks, 0);
+
+    stepPlayer(m, p, input(p), MAP);
+    p.stunTicks = 30;
+    stepPlayer(m, p, input(p), MAP);
+
+    assert.equal(p.cast, null);
+    assert.equal(p.cd[0], 0);
+    assert.equal(p.gcdTicks, 0);
   });
 
-  it('needs interact to start a swap, then applies the kit after TICK_RATE ticks', () => {
-    const map = emptyMap();
-    const state = createMatch(['a'], map);
-    const p = state.players[0];
-    state.loot.push({ id: state.nextLootId++, kind: 'kit', x: 0, z: 0, kit: 'hac_anh' });
+  it('starts cooldown and GCD on the active phase and blocks with GCD', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p = m.players[0];
+    assert.ok(tryCast(m, p, { slot: 0, x: 5, z: 0 }, MAP));
+    for (let i = 0; i < Math.ceil(0.4 * TICK_RATE); i++) stepPlayer(m, p, input(p), MAP);
+    assert.equal(p.cast?.phase, 'active');
+    assert.equal(p.cd[0], Math.ceil(12 * TICK_RATE));
+    assert.equal(p.gcdTicks, Math.ceil(GCD * TICK_RATE));
+    assert.ok(m.actions.some((a) => a.ability === 'sword_flying_blade' && a.kind === 'cast'));
 
-    stepMatch(state, new Map(), map);
-    assert.equal(p.kit, 'hoa_linh', 'kit is not auto-equipped without interact');
-    assert.equal(p.swapTicks, 0);
-    assert.equal(state.loot.length, 1);
+    p.cast = null;
+    assert.equal(tryCast(m, p, { slot: 1, x: 5, z: 0 }, MAP), false);
 
-    const interact = new Map([
-      ['a', [{ seq: 1, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, interact: true }]],
+    const m2 = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p2 = m2.players[0];
+    assert.ok(tryCast(m2, p2, { slot: 2, x: 0, z: 0 }, MAP));
+    for (let i = 0; i < Math.ceil(0.15 * TICK_RATE); i++) stepPlayer(m2, p2, input(p2), MAP);
+    assert.equal(p2.cast, null);
+    assert.equal(p2.shield, 250);
+    assert.equal(p2.gcdTicks, Math.ceil(GCD * TICK_RATE));
+    assert.equal(tryCast(m2, p2, { slot: 0, x: 5, z: 0 }, MAP), false);
+    for (let i = 0; i < Math.ceil(GCD * TICK_RATE) - 1; i++) stepPlayer(m2, p2, input(p2), MAP);
+    assert.equal(p2.gcdTicks, 1);
+    assert.equal(tryCast(m2, p2, { slot: 0, x: 5, z: 0 }, MAP), false);
+    stepPlayer(m2, p2, input(p2), MAP);
+    assert.equal(p2.gcdTicks, 0);
+    assert.equal(tryCast(m2, p2, { slot: 0, x: 5, z: 0 }, MAP), true);
+  });
+
+  it('melee basics step in so a fleeing target stays inside the cone', () => {
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', x: 0, z: 2.2 },
     ]);
-    stepMatch(state, interact, map);
-    assert.equal(p.swapTicks, TICK_RATE, 'interact consumes the kit and starts a 1s swap');
-    assert.equal(p.swapKit, 'hac_anh');
-    assert.equal(state.loot.length, 0);
+    const [a, target] = m.players;
+    a.yaw = 0;
+    target.yaw = 0;
+    const attack = { ...input(a), attack: true, targetId: target.id, aimX: 0, aimZ: 1 };
+    assert.ok(tryBasicAttack(m, a, attack, MAP));
+    for (let i = 0; i < 12; i++) {
+      stepMatch(
+        m,
+        new Map([
+          [a.id, [{ ...input(a), attack: i === 0, targetId: target.id, aimX: 0, aimZ: 1 }]],
+          [target.id, [{ ...input(target), moveX: 0, moveZ: 1 }]],
+        ]),
+        MAP,
+        { zone: false, loot: false, end: false },
+      );
+    }
+    assert.equal(target.hp, 950);
+  });
 
-    for (let i = 0; i < TICK_RATE; i++) stepMatch(state, new Map(), map);
+  it('runs each ability timeline to its declared tick counts', () => {
+    for (const kitId of KIT_IDS) {
+      const kit = KITS[kitId];
+      for (const ab of kit.abilities) {
+        const m = arena([{ kit: kitId }, { kit: 'thai_hu_kiem_tong', x: 2, z: 0 }]);
+        const p = m.players[0];
+        const cast = {
+          slot: ab.slot,
+          x: 2,
+          z: 0,
+          ...(ab.cast === 'target' ? { targetId: 'p1' } : {}),
+        };
+        assert.ok(tryCast(m, p, cast, MAP), `${ab.id} should cast`);
+        assert.equal(p.cast?.ability, ab.id);
+        assert.equal(p.cast?.ticks, Math.ceil(ab.timeline.windup * TICK_RATE));
 
-    assert.equal(p.kit, 'hac_anh', 'new kit is applied when the swap completes');
-    assert.equal(p.maxHp, 1150);
-    assert.equal(p.swapTicks, 0);
-    assert.equal(state.loot.length, 1, 'old kit drops when the swap completes');
+        for (let i = 0; i < Math.ceil(ab.timeline.windup * TICK_RATE); i++) {
+          stepPlayer(m, p, input(p), MAP);
+        }
+        assert.equal(p.cd[ab.slot], Math.ceil(ab.cooldown * TICK_RATE), `${ab.id} cd`);
+        assert.ok(m.actions.some((a) => a.ability === ab.id), `${ab.id} action`);
 
-    const dropped = state.loot[0];
-    assert.equal(dropped.kind, 'kit');
-    assert.equal(dropped.kit, 'hoa_linh');
-    assert.equal(dropped.cd?.length, 4, 'dropped kit keeps four cooldown numbers');
-    assert.ok(dropped.cd?.every((n) => typeof n === 'number'));
+        if (ab.free) {
+          assert.equal(p.cast, null, `${ab.id} is non-locking`);
+          continue;
+        }
+        assert.equal(p.cast?.phase, 'active', `${ab.id} active`);
+        for (let i = 0; i < Math.ceil(ab.timeline.active * TICK_RATE); i++) {
+          stepPlayer(m, p, input(p), MAP);
+        }
+        assert.equal(p.cast?.phase, 'recovery', `${ab.id} recovery`);
+        for (let i = 0; i < Math.ceil(ab.timeline.recovery * TICK_RATE); i++) {
+          stepPlayer(m, p, input(p), MAP);
+        }
+        assert.equal(p.cast, null, `${ab.id} ends`);
+      }
+    }
+  });
+
+  it('runs each basic attack timeline and cycle', () => {
+    for (const kitId of KIT_IDS) {
+      const kit = KITS[kitId];
+      const m = arena([{ kit: kitId }, { kit: 'thai_hu_kiem_tong', x: 0, z: 1.5 }]);
+      const p = m.players[0];
+      assert.ok(tryBasicAttack(m, p, { ...input(p), attack: true, aimX: 0, aimZ: 1.5 }, MAP));
+      assert.equal(p.cast?.ability, kit.basic.id);
+      assert.equal(p.cast?.slot, -1);
+      assert.equal(p.cast?.ticks, Math.ceil(kit.basic.timeline.windup * TICK_RATE));
+      assert.equal(p.atkCd, Math.ceil(kit.basic.cycle * TICK_RATE));
+      assert.equal(p.gcdTicks, 0, 'basics never start GCD');
+
+      for (let i = 0; i < Math.ceil(kit.basic.timeline.windup * TICK_RATE); i++) {
+        stepPlayer(m, p, input(p), MAP);
+      }
+      assert.equal(p.cast?.phase, 'active');
+      assert.equal(p.combo, 1);
+      assert.ok(m.actions.some((a) => a.ability === kit.basic.id && a.kind === 'basic'));
+
+      for (let i = 0; i < Math.ceil(kit.basic.cycle * TICK_RATE) - Math.ceil(kit.basic.timeline.windup * TICK_RATE); i++) {
+        stepPlayer(m, p, input(p), MAP);
+      }
+      assert.equal(p.cast, null);
+      assert.equal(p.atkCd, 0);
+    }
+  });
+
+  it('only a channeled active phase is interrupted by stun', () => {
+    const whirl = arena([{ kit: 'ham_son_chuy_mon' }]);
+    const w = whirl.players[0];
+    assert.ok(tryCast(whirl, w, { slot: 1, x: 0, z: 0 }, MAP));
+    for (let i = 0; i < Math.ceil(0.2 * TICK_RATE); i++) stepPlayer(whirl, w, input(w), MAP);
+    assert.equal(w.cast?.phase, 'active');
+    w.stunTicks = 30;
+    stepPlayer(whirl, w, input(w), MAP);
+    assert.equal(w.cast, null);
+
+    const twin = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const t = twin.players[0];
+    assert.ok(tryCast(twin, t, { slot: 1, x: 3, z: 0 }, MAP));
+    for (let i = 0; i < Math.ceil(0.5 * TICK_RATE); i++) stepPlayer(twin, t, input(t), MAP);
+    assert.equal(t.cast?.phase, 'active');
+    t.stunTicks = 30;
+    stepPlayer(twin, t, input(t), MAP);
+    assert.equal(t.cast?.phase, 'active');
+  });
+});
+
+describe('basic attacks (weapon combo)', () => {
+  it('ignores GCD and is gated by the weapon cycle', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
+    const [a, t] = m.players;
+    a.gcdTicks = 5;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
+    assert.equal(a.gcdTicks, 5, 'basic does not consume or set GCD');
+    const cycle = Math.ceil(KITS.thai_hu_kiem_tong.basic.cycle * TICK_RATE);
+    assert.equal(a.atkCd, cycle);
+
+    stepActor(m, a, Math.ceil(KITS.thai_hu_kiem_tong.basic.timeline.windup * TICK_RATE) + 1);
+    assert.equal(a.cast?.phase, 'active');
+    stepActor(m, a, Math.ceil(KITS.thai_hu_kiem_tong.basic.timeline.active * TICK_RATE));
+    // cancel recovery instantly by moving, then try again before the cycle
+    stepPlayer(m, a, input(a, { moveX: 0, moveZ: 1 }), MAP);
+    assert.equal(a.cast, null);
+    assert.equal(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP), false);
+    while (a.atkCd > 0) stepPlayer(m, a, input(a), MAP);
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
+  });
+
+  it('lets a skill cut the basic recovery tail', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
+    const [a] = m.players;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.1 * TICK_RATE) + Math.ceil(0.05 * TICK_RATE));
+    assert.equal(a.cast?.phase, 'recovery');
+    assert.ok(tryCast(m, a, { slot: 1, x: 5, z: 0 }, MAP));
+    assert.equal(a.cast?.ability, 'sword_twin_burst');
+  });
+
+  it('unarmed has a 4-hit combo, no skills and its own stats', () => {
+    const kit = KITS.tay_khong;
+    assert.ok(kit.weaponOnly);
+    assert.equal(kit.abilities.length, 0);
+    assert.equal(kit.hp, 1000);
+    assert.equal(kit.speed, 5.2);
+    assert.deepEqual(
+      kit.basic.hits.map((h) => h.damage),
+      [0.2, 0.2, 0.25, 0.31],
+    );
+    assert.equal(KIT_IDS.includes('tay_khong'), false, 'not a lobby skill kit');
+
+    const m = arena([{ kit: 'tay_khong' }, { kit: 'thai_hu_kiem_tong', x: 2 }]);
+    const [a, t] = m.players;
+    assert.equal(a.maxHp, 1000);
+    assert.equal(tryCast(m, a, { slot: 0, x: 2, z: 0 }, MAP), false, 'no skills');
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 2, aimZ: 0 }, MAP));
+    stepActor(m, a, 10);
+    assert.equal(t.hp, 980);
+  });
+
+  it('starts unarmed and keeps hp ratio + cooldowns across a weapon swap', () => {
+    const p = createPlayer('p', 0, 0);
+    assert.equal(p.kit, 'tay_khong');
+    assert.equal(p.maxHp, 1000);
+
+    const m = arena([{ kit: 'tay_khong' }]);
+    const a = m.players[0];
+    a.hp = 500;
+    m.loot.push({
+      id: m.nextLootId++,
+      kind: 'kit',
+      x: 0,
+      z: 0,
+      kit: 'xich_diem_long_bang',
+      cd: [42, 7, 0, 0],
+    });
+
+    const queues = new Map<string, PlayerInput[]>();
+    queues.set(a.id, [input(a, { interact: true })]);
+    stepMatch(m, queues, MAP, { zone: false, loot: true, end: false });
+    for (let i = 0; i < TICK_RATE; i++) {
+      const q = new Map<string, PlayerInput[]>();
+      q.set(a.id, [input(a)]);
+      stepMatch(m, q, MAP, { zone: false, loot: true, end: false });
+    }
+
+    assert.equal(a.kit, 'xich_diem_long_bang');
+    assert.equal(a.maxHp, 1100);
+    assert.equal(a.hp, 550, '50% HP carries to the new max HP');
+    assert.deepEqual(a.cd, [42, 7, 0, 0], 'weapon cooldowns survive pickup');
+    assert.equal(m.loot.some((l) => l.kind === 'kit' && l.kit === 'tay_khong'), false);
+  });
+
+  it('drops a weapon with its remaining cooldown, not a refreshed one', () => {
+    const m = arena([{ kit: 'tay_khong' }]);
+    const a = m.players[0];
+    m.loot.push({ id: m.nextLootId++, kind: 'kit', x: 0, z: 0, kit: 'thai_hu_kiem_tong' });
+
+    const step = (interact: boolean) => {
+      const q = new Map<string, PlayerInput[]>();
+      q.set(a.id, [input(a, interact ? { interact: true } : {})]);
+      stepMatch(m, q, MAP, { zone: false, loot: true, end: false });
+    };
+
+    step(true);
+    for (let i = 0; i < TICK_RATE; i++) step(false);
+    assert.equal(a.kit, 'thai_hu_kiem_tong');
+    a.cd[0] = 300;
+
+    const before = a.cd[0];
+    m.loot.push({ id: m.nextLootId++, kind: 'kit', x: 0, z: 0, kit: 'ham_son_chuy_mon' });
+    step(true);
+    for (let i = 0; i < TICK_RATE; i++) step(false);
+    assert.equal(a.kit, 'ham_son_chuy_mon');
+
+    const dropped = m.loot.find((l) => l.kind === 'kit' && l.kit === 'thai_hu_kiem_tong');
+    assert.ok(dropped);
+    assert.ok(dropped.cd && dropped.cd[0] > 0, 'unexpired cooldown travels with the dropped weapon');
+    assert.ok(dropped.cd![0] < before, 'and it keeps ticking down');
+  });
+});
+
+describe('Thái Hư Kiếm Tông', () => {
+  it('sword basic launches four qi hits 40/40/50/70% with a heavy 4th', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
+    const [a, t] = m.players;
+    const basic = KITS.thai_hu_kiem_tong.basic;
+    const wind = Math.ceil(basic.timeline.windup * TICK_RATE);
+    const cycle = Math.ceil(basic.cycle * TICK_RATE);
+    const damage = [40, 40, 50, 70];
+    let hp = 1000;
+
+    for (let step = 0; step < 4; step++) {
+      assert.equal(a.combo, step);
+      assert.equal(a.atkCd, 0);
+      assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
+      assert.equal(a.cast?.step, step);
+      stepActor(m, a, wind);
+      assert.equal(a.cast?.phase, 'active');
+      assert.equal(a.combo, (step + 1) % 4);
+      stepActor(m, a, 10);
+      hp -= damage[step];
+      assert.equal(t.hp, hp);
+      const remain = cycle - wind - 10;
+      if (remain > 0) stepActor(m, a, remain);
+      assert.equal(a.cast, null);
+    }
+
+    assert.equal(a.combo, 0);
+    const basics = m.hits.filter((h) => h.ability === 'sword_basic');
+    assert.equal(basics.length, 4);
+    assert.equal(basics[3]?.amount, 70);
+    assert.equal(basics[3]?.heavy, true);
+    assert.equal(basics[0]?.heavy, undefined);
+  });
+
+  it('basic sword projectile misses beyond its range', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' },     { kit: 'thai_hu_kiem_tong', x: 14.5 }]);
+    const [a, t] = m.players;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 14.5, aimZ: 0 }, MAP));
+    stepActor(m, a, 40);
+    assert.equal(t.hp, 1000);
+  });
+
+  it('Kinh Hồng Phi Kiếm clamps to 12m, deals 180% ATK and can stun', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 12 }]);
+    const [a, t] = m.players;
+    assert.ok(tryCast(m, a, { slot: 0, x: 20, z: 0 }, MAP));
+    approx(a.cast!.x, 12);
+    stepActor(m, a, Math.ceil(0.4 * TICK_RATE));
+    assert.equal(a.cd[0], Math.ceil(12 * TICK_RATE));
+    withRandom(0, () => stepActor(m, a, 9));
+    assert.equal(t.hp, 820);
+    assert.equal(t.stunTicks, 30);
+    assert.equal(m.hits.find((h) => h.ability === 'sword_flying_blade')?.amount, 180);
+
+    const miss = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5, z: 2.5 }]);
+    assert.ok(tryCast(miss, miss.players[0], { slot: 0, x: 5, z: 0 }, MAP));
+    stepActor(miss, miss.players[0], Math.ceil(0.4 * TICK_RATE) + 9);
+    assert.equal(miss.players[1].hp, 1000);
+  });
+
+  it('Lưỡng Nghi Chấn hits twice for 110% ATK each', () => {
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: 4 },
+      { kit: 'thai_hu_kiem_tong', x: 7.5 },
+    ]);
+    const [a, t, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 1, x: 4, z: 0 }, MAP));
+    withRandom(0, () => stepActor(m, a, Math.ceil(0.5 * TICK_RATE)));
+    assert.equal(t.hp, 890);
+    assert.equal(t.stunTicks, 30);
+    assert.equal(outside.hp, 1000);
+    assert.equal(a.cd[1], Math.ceil(10 * TICK_RATE));
+    stepActor(m, a, 12);
+    assert.equal(t.hp, 780);
+    assert.equal(m.hits.filter((h) => h.ability === 'sword_twin_burst').length, 2);
+  });
+
+  it('Thái Hư Hộ Thể is a free 25% shield', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'ham_son_chuy_mon', x: 3 }]);
+    const [a, t] = m.players;
+    a.hp = 500;
+    assert.ok(tryCast(m, a, { slot: 2, x: 0, z: 0 }, MAP));
+    assert.equal(a.cast?.phase, 'windup');
+    stepActor(m, a, Math.ceil(0.15 * TICK_RATE));
+    assert.equal(a.cast, null);
+    assert.equal(a.shield, 250);
+    assert.equal(a.shieldTicks, Math.ceil(5 * TICK_RATE));
+    assert.equal(a.cd[2], Math.ceil(20 * TICK_RATE));
+    damagePlayer(m, a, 100, t.id);
+    assert.equal(a.shield, 150);
+    assert.equal(a.hp, 500);
+  });
+
+  it('Nhất Kiếm Quán Hồng dashes 14m, pierces and ramps damage/stun', () => {
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: 3 },
+      { kit: 'thai_hu_kiem_tong', x: 10 },
+    ]);
+    const [a, near, far] = m.players;
+    assert.ok(tryCast(m, a, { slot: 3, x: 14, z: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.6 * TICK_RATE));
+    assert.equal(a.cast?.phase, 'active');
+    stepActor(m, a, Math.ceil(0.25 * TICK_RATE));
+    approx(a.x, 14);
+    assert.equal(a.cast?.phase, 'recovery');
+    approx(near.hp, 1000 - (150 + 110 * (3 / 14)));
+    approx(far.hp, 1000 - (150 + 110 * (10 / 14)));
+    assert.equal(near.stunTicks, 21);
+    assert.equal(far.stunTicks, 36);
+    assert.equal(a.cd[3], Math.ceil(15 * TICK_RATE) - Math.ceil(0.25 * TICK_RATE));
+  });
+});
+
+describe('Hám Sơn Chùy Môn', () => {
+  it('hammer basic runs a 4-hit chord and resets the combo after 1s', () => {
+    const m = arena([{ kit: 'ham_son_chuy_mon' }, { kit: 'thai_hu_kiem_tong', x: 0, z: 1.5 }]);
+    const [a, t] = m.players;
+    const attack = { ...input(a), attack: true, aimX: 0, aimZ: 1.5 };
+    const cycle = Math.ceil(KITS.ham_son_chuy_mon.basic.cycle * TICK_RATE);
+    const hit = 9;
+    const damage = [50, 50, 60, 80];
+    let hp = 1000;
+
+    for (let step = 0; step < 4; step++) {
+      assert.equal(a.combo, step);
+      assert.ok(tryBasicAttack(m, a, attack, MAP));
+      stepActor(m, a, hit);
+      hp -= damage[step];
+      assert.equal(t.hp, hp);
+      assert.equal(a.combo, (step + 1) % 4);
+      stepActor(m, a, cycle - hit);
+      assert.equal(a.atkCd, 0);
+      assert.equal(a.cast, null);
+    }
+    assert.equal(a.combo, 0);
+
+    assert.ok(tryBasicAttack(m, a, attack, MAP));
+    stepActor(m, a, hit);
+    assert.equal(t.hp, hp - 50);
+    stepActor(m, a, 31);
+    assert.equal(a.combo, 0, '1s idle resets to hit 1');
+  });
+
+  it('hammer basic cone edge hits at 45° but misses past the arc', () => {
+    const angle = (deg: number) => (deg * Math.PI) / 180;
+    const edge = 4.3;
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', x: 0, z: 1.9 },
+      { kit: 'thai_hu_kiem_tong', x: Math.sin(angle(45)) * edge, z: Math.cos(angle(45)) * edge },
+      { kit: 'thai_hu_kiem_tong', x: Math.sin(angle(45.2)) * edge, z: Math.cos(angle(45.2)) * edge },
+    ]);
+    const [a, near, onEdge, outside] = m.players;
+    a.rootTicks = 120;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 0, aimZ: 1.5 }, MAP));
+    stepActor(m, a, 6);
+    assert.equal(near.hp, 950);
+    assert.equal(onEdge.hp, 950);
+    assert.equal(outside.hp, 1000);
+    assert.equal(a.yaw, 0);
+  });
+
+  it('Lôi Đình Giáng Thế leaps 8m, hits in 2m and roots only the primary target', () => {
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', x: 8 },
+      { kit: 'thai_hu_kiem_tong', x: 8, z: 2.2 },
+      { kit: 'thai_hu_kiem_tong', x: 8, z: 3 },
+    ]);
+    const [a, primary, secondary, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 0, x: 8, z: 0 }, MAP));
+    assert.equal(a.cast?.targetId, 'p1');
+    stepActor(m, a, Math.ceil(0.2 * TICK_RATE) + Math.ceil(0.5 * TICK_RATE));
+    approx(a.x, 8);
+    assert.equal(primary.hp, 830);
+    assert.equal(secondary.hp, 830);
+    assert.equal(outside.hp, 1000);
+    assert.equal(primary.rootTicks, 30);
+    assert.equal(secondary.rootTicks, 0);
+    assert.equal(a.cd[0], Math.ceil(KITS.ham_son_chuy_mon.abilities[0].cooldown * TICK_RATE) - Math.ceil(0.5 * TICK_RATE));
+  });
+
+  it('Cuồng Phong Loạn Vũ lands six 50% ATK ticks and moves at 60% speed', () => {
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', x: 3.4 },
+      { kit: 'thai_hu_kiem_tong', z: 3.8 },
+    ]);
+    const [a, inside, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 1, x: 0, z: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.2 * TICK_RATE) + Math.ceil(3 * TICK_RATE));
+    assert.equal(inside.hp, 700);
+    assert.equal(outside.hp, 1000);
+    assert.equal(m.hits.filter((h) => h.ability === 'hammer_whirl').length, 6);
+    assert.equal(a.cd[1], Math.ceil(12 * TICK_RATE) - Math.ceil(3 * TICK_RATE));
+
+    const move = arena([{ kit: 'ham_son_chuy_mon' }]);
+    const p = move.players[0];
+    assert.ok(tryCast(move, p, { slot: 1, x: 0, z: 0 }, MAP));
+    stepActor(move, p, Math.ceil(0.2 * TICK_RATE));
+    stepActor(move, p, 30, { moveX: 1 });
+    assert.ok(p.x > 2, `whirl movement ${p.x}`);
+  });
+
+  it('Bất Hoại Kim Thân grants 35% DR and heals 10% max HP for free', () => {
+    const m = arena([{ kit: 'ham_son_chuy_mon' }]);
+    const p = m.players[0];
+    p.hp = 600;
+    assert.ok(tryCast(m, p, { slot: 2, x: 0, z: 0 }, MAP));
+    stepActor(m, p, Math.ceil(0.3 * TICK_RATE));
+    assert.equal(p.cast, null);
+    assert.equal(p.hp, 730);
+    assert.equal(p.drPct, 0.35);
+    assert.equal(p.drTicks, Math.ceil(6 * TICK_RATE));
+    assert.equal(p.cd[2], Math.ceil(20 * TICK_RATE));
+    damagePlayer(m, p, 100, '');
+    assert.equal(p.hp, 665);
+  });
+
+  it('Chấn Thiên Hống hits in 5m for 150% ATK and wounds for 4s', () => {
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', x: 4.3 },
+      { kit: 'thai_hu_kiem_tong', z: 5.6 },
+    ]);
+    const [a, inside, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 3, x: 0, z: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.5 * TICK_RATE));
+    assert.equal(inside.hp, 850);
+    assert.equal(outside.hp, 1000);
+    assert.equal(inside.woundedTicks, Math.ceil(4 * TICK_RATE));
+    assert.equal(healPlayer(inside, 100), 50);
+    assert.equal(inside.hp, 900);
+  });
+});
+
+describe('Xích Diễm Long Bang', () => {
+  it('basic fire cone deals 40% ATK per hit', () => {
+    const m = arena([{ kit: 'xich_diem_long_bang' }, { kit: 'thai_hu_kiem_tong', x: 0, z: 2 }]);
+    const [a, t] = m.players;
+    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 0, aimZ: 2 }, MAP));
+    stepActor(m, a, Math.ceil(0.2 * TICK_RATE));
+    assert.equal(t.hp, 960);
+    assert.equal(a.combo, 1);
+    assert.equal(a.atkCd, Math.ceil(KITS.xich_diem_long_bang.basic.cycle * TICK_RATE) - Math.ceil(0.2 * TICK_RATE));
+  });
+
+  it('Ngũ Long Phá Không caps at three hits per target and slows', () => {
+    const m = arena([
+      { kit: 'xich_diem_long_bang' },
+      { kit: 'ham_son_chuy_mon', x: 0, z: 1 },
+      { kit: 'ham_son_chuy_mon', x: 0, z: 5 },
+      { kit: 'ham_son_chuy_mon', x: 0, z: 14 },
+    ]);
+    const [a, near, pierced, far] = m.players;
+    assert.ok(tryCast(m, a, { slot: 0, x: 0, z: 8 }, MAP));
+    stepActor(m, a, Math.ceil(0.45 * TICK_RATE));
+    assert.equal(a.cd[0], Math.ceil(9 * TICK_RATE));
+    stepActor(m, a, 20);
+    assert.equal(near.hp, 1090);
+    assert.equal(pierced.hp, 1230);
+    assert.equal(far.hp, 1300);
+    assert.ok(near.slowTicks > 0 && near.slowTicks <= Math.ceil(1.5 * TICK_RATE));
+    assert.equal(near.slowPct, 0.3);
+    assert.equal(
+      m.hits.filter((h) => h.ability === 'fire_dragon_fan' && h.amount === 70 && h.z === 1).length,
+      3,
+    );
+  });
+
+  it('Hỏa Xà Triền Thân tracks a moving target, roots 2s and slows 2s', () => {
+    const m = arena([{ kit: 'xich_diem_long_bang' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
+    const [a, t] = m.players;
+    assert.ok(tryCast(m, a, { slot: 1, x: 5, z: 0, targetId: 'p1' }, MAP));
+    stepActor(m, a, Math.ceil(0.3 * TICK_RATE));
+    t.x = 5;
+    t.z = 2;
+    stepActor(m, a, 5);
+    assert.equal(t.hp, 880);
+    assert.equal(t.rootTicks, 60);
+    assert.equal(t.slowTicks, 60);
+    assert.equal(t.slowPct, 0.3);
+
+    const miss = arena([{ kit: 'xich_diem_long_bang' }, { kit: 'ham_son_chuy_mon', x: 10 }]);
+    assert.equal(tryCast(miss, miss.players[0], { slot: 1, x: 10, z: 0 }, MAP), false);
+  });
+
+  it('Túy Ảnh Mê Tung is a free 8s speed/evade buff', () => {
+    const m = arena([{ kit: 'xich_diem_long_bang' }]);
+    const p = m.players[0];
+    assert.ok(tryCast(m, p, { slot: 2, x: 0, z: 0 }, MAP));
+    stepActor(m, p, Math.ceil(0.4 * TICK_RATE));
+    assert.equal(p.cast, null);
+    assert.equal(p.speedPct, 0.3);
+    assert.equal(p.speedTicks, Math.ceil(8 * TICK_RATE));
+    assert.equal(p.evadePct, 0.35);
+    assert.equal(p.evadeTicks, Math.ceil(8 * TICK_RATE));
+    assert.equal(p.cd[2], Math.ceil(18 * TICK_RATE));
+
+    stepActor(m, p, 120, { moveX: 0, moveZ: 1 });
+    approx(p.vz, 5.3 * 1.3, 1e-3);
+
+    const m2 = arena([{ kit: 'xich_diem_long_bang' }, { kit: 'thai_hu_kiem_tong' }]);
+    const [a2, t2] = m2.players;
+    t2.evadeTicks = 30;
+    t2.evadePct = 0.35;
+    withRandom(0, () => damagePlayer(m2, t2, 100, a2.id));
+    assert.equal(t2.hp, 1000);
+    assert.equal(m2.hits.at(-1)?.evaded, true);
+    assert.equal(m2.hits.at(-1)?.amount, 0);
+  });
+
+  it('Phần Địa Hỏa Trận ticks 10 times over 5s and volleys every second', () => {
+    const m = arena([
+      { kit: 'xich_diem_long_bang' },
+      { kit: 'ham_son_chuy_mon', x: 2, z: 5 },
+      { kit: 'ham_son_chuy_mon', x: 0, z: 9 },
+    ]);
+    const [a, inside, ring] = m.players;
+    assert.ok(tryCast(m, a, { slot: 3, x: 0, z: 5 }, MAP));
+    stepActor(m, a, Math.ceil(0.6 * TICK_RATE) + 170);
+    assert.equal(inside.hp, 950);
+    assert.equal(ring.hp, 1000);
+    assert.equal(m.hits.filter((h) => h.ability === 'fire_field' && h.amount === 35).length, 10);
+    assert.equal(m.hits.filter((h) => h.ability === 'fire_field' && h.amount === 60).length, 5);
+    assert.equal(m.effects.length, 0);
+    assert.equal(a.cd[3], Math.ceil(16 * TICK_RATE) - 170);
+  });
+});
+
+describe('hit shapes', () => {
+  it('circle hits exactly at radius + player radius and misses past it', () => {
+    const m = arena([
+      { kit: 'ham_son_chuy_mon' },
+      { kit: 'thai_hu_kiem_tong', z: 5.4 },
+      { kit: 'thai_hu_kiem_tong', z: 5.4001 },
+    ]);
+    const [a, onEdge, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 3, x: 0, z: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.5 * TICK_RATE));
+    assert.equal(onEdge.hp, 850);
+    assert.equal(outside.hp, 1000);
+  });
+
+  it('line hits exactly at half width + player radius and misses past it', () => {
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: 5, z: 1.15 },
+      { kit: 'thai_hu_kiem_tong', x: 5, z: 1.1501 },
+    ]);
+    const [a, onEdge, outside] = m.players;
+    assert.ok(tryCast(m, a, { slot: 3, x: 14, z: 0 }, MAP));
+    stepActor(m, a, Math.ceil(0.6 * TICK_RATE) + Math.ceil(0.25 * TICK_RATE));
+    approx(onEdge.hp, 1000 - (150 + 110 * (5 / 14)));
+    assert.equal(outside.hp, 1000);
+  });
+});
+
+describe('damage pipeline', () => {
+  it('resolves evade, then damage reduction, then shield, then HP', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'ham_son_chuy_mon' }]);
+    const [a, t] = m.players;
+    t.hp = 1000;
+    t.shield = 100;
+    t.drTicks = 60;
+    t.drPct = 0.5;
+    t.evadeTicks = 60;
+    t.evadePct = 1;
+
+    withRandom(0.5, () => damagePlayer(m, t, 100, a.id, 'other', 'sword_flying_blade'));
+    assert.equal(t.hp, 1000);
+    assert.equal(t.shield, 100);
+    assert.equal(m.hits.at(-1)?.evaded, true);
+
+    t.evadePct = 0;
+    withRandom(0.99, () => damagePlayer(m, t, 100, a.id, 'other', 'sword_flying_blade'));
+    assert.equal(t.shield, 50);
+    assert.equal(t.hp, 1000);
+    assert.equal(m.hits.at(-1)?.amount, 50);
+
+    withRandom(0.99, () => damagePlayer(m, t, 100, a.id, 'other', 'sword_flying_blade'));
+    assert.equal(t.shield, 0);
+    assert.equal(t.hp, 1000);
+
+    withRandom(0.99, () => damagePlayer(m, t, 100, a.id, 'other', 'sword_flying_blade'));
+    assert.equal(t.hp, 950);
+    assert.equal(a.damageDealt, 50);
+  });
+
+  it('halves healing on a wounded target', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p = m.players[0];
+    p.hp = 500;
+    p.woundedTicks = 60;
+    assert.equal(healPlayer(p, 100), 50);
+    assert.equal(p.hp, 550);
+    p.woundedTicks = 0;
+    assert.equal(healPlayer(p, 100), 100);
+    assert.equal(p.hp, 650);
+  });
+
+  it('loot healing respects wounded', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p = m.players[0];
+    p.hp = 500;
+    p.woundedTicks = 60;
+    m.loot.push({ id: 1, kind: 'heal', x: 0, z: 0 });
+    runTicks(m, 1, { loot: true });
+    assert.equal(p.hp, 650);
+    assert.equal(m.loot.length, 0);
+  });
+
+  it('death clears the cast and drops the kit', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'ham_son_chuy_mon' }]);
+    const [a, killer] = m.players;
+    assert.ok(tryCast(m, a, { slot: 0, x: 5, z: 0 }, MAP));
+    assert.notEqual(a.cast, null);
+    damagePlayer(m, a, 2000, killer.id);
+    assert.equal(a.alive, false);
+    assert.equal(a.cast, null);
+    assert.equal(a.cd[0], 0);
+    assert.equal(m.kills.at(-1)?.victim, a.id);
+    assert.equal(m.loot.at(-1)?.kit, 'thai_hu_kiem_tong');
+  });
+});
+
+describe('crowd control diminishing', () => {
+  it('halves stun duration per application and resets after the window', () => {
+    const m = arena([{ kit: 'ham_son_chuy_mon', x: 5 }, { kit: 'thai_hu_kiem_tong' }]);
+    const t = m.players[0];
+    const a = m.players[1];
+    t.maxHp = 2000;
+    t.hp = 2000;
+
+    const bladeStun = (): number => {
+      a.cd[0] = 0;
+      a.cast = null;
+      a.gcdTicks = 0;
+      const before = m.hits.length;
+      assert.ok(tryCast(m, a, { slot: 0, x: 5, z: 0 }, MAP));
+      for (let i = 0; i < 60; i++) {
+        runTicks(m, 1);
+        if (m.hits.length > before) return t.stunTicks;
+      }
+      throw new Error('blade never hit');
+    };
+
+    withRandom(0, () => {
+      assert.equal(bladeStun(), 30);
+      assert.equal(t.ccCount, 1);
+      assert.equal(bladeStun(), 15);
+      assert.equal(t.ccCount, 2);
+      assert.equal(bladeStun(), 8);
+      assert.equal(t.ccCount, 3);
+      runTicks(m, 181);
+      assert.equal(bladeStun(), 30);
+      assert.equal(t.ccCount, 1);
+    });
+  });
+});
+
+describe('kit swap and timers', () => {
+  it('resets cast, GCD, combo, statuses and CC on a completed swap', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const p = m.players[0];
+    assert.ok(tryCast(m, p, { slot: 0, x: 5, z: 0 }, MAP));
+    p.woundedTicks = 10;
+    p.slowTicks = 10;
+    p.slowPct = 0.3;
+    p.evadeTicks = 10;
+    p.evadePct = 0.35;
+    p.drTicks = 10;
+    p.drPct = 0.35;
+    p.speedTicks = 10;
+    p.speedPct = 0.3;
+    p.gcdTicks = 5;
+    p.combo = 2;
+    p.comboTicks = 20;
+    p.ccCount = 3;
+    p.ccTick = 4;
+    p.swapTicks = 1;
+    p.swapKit = 'ham_son_chuy_mon';
+    p.swapCd = [1, 2, 3, 4];
+
+    stepPlayer(m, p, input(p), MAP);
+
+    assert.equal(p.kit, 'ham_son_chuy_mon');
+    assert.equal(p.maxHp, KITS.ham_son_chuy_mon.hp);
+    assert.equal(p.atk, KITS.ham_son_chuy_mon.atk);
+    assert.deepEqual(p.cd, [1, 2, 3, 4]);
+    assert.equal(p.cast, null);
+    assert.equal(p.gcdTicks, 0);
+    assert.equal(p.combo, 0);
+    assert.equal(p.comboTicks, 0);
+    assert.equal(p.woundedTicks, 0);
+    assert.equal(p.slowTicks, 0);
+    assert.equal(p.slowPct, 0);
+    assert.equal(p.evadeTicks, 0);
+    assert.equal(p.evadePct, 0);
+    assert.equal(p.drTicks, 0);
+    assert.equal(p.drPct, 0);
+    assert.equal(p.speedTicks, 0);
+    assert.equal(p.speedPct, 0);
+    assert.equal(p.ccCount, 0);
+    assert.equal(p.ccTick, 0);
+    assert.equal(p.swapKit, '');
   });
 });
 
 describe('zone', () => {
-  it('matches the phase timeline at 0/45/150/240/330/360s', () => {
-    const phases = [
-      { at: 0, radius: 125, damage: 0 },
-      { at: 45, radius: 100, damage: 3 },
-      { at: 150, radius: 55, damage: 6 },
-      { at: 240, radius: 28, damage: 12 },
-      { at: 330, radius: 12, damage: 25 },
-      { at: 360, radius: 0, damage: 50 },
-    ];
-
-    for (const phase of phases) {
-      const zone = zoneForTick(phase.at * TICK_RATE);
-      assert.equal(zone.radius, phase.radius, `radius at ${phase.at}s`);
-      assert.equal(zone.damage, phase.damage, `damage at ${phase.at}s`);
-    }
-  });
-
-  it('damages players outside the phase radius during stepMatch', () => {
-    const map = emptyMap({ size: 300 });
-    const state = createMatch(['a'], map);
-    const p = state.players[0];
-    state.tick = 150 * TICK_RATE;
-
-    p.x = 60; // phase radius is 55 at 150s
-    stepMatch(state, new Map(), map);
-    assert.ok(p.hp < p.maxHp, 'outside the ring loses HP');
-    assert.ok(Math.abs(p.hp - (p.maxHp - 6 * TICK_DT)) < 1e-9);
-
-    p.x = 50; // inside the ring
-    p.hp = p.maxHp;
-    stepMatch(state, new Map(), map);
-    assert.equal(p.hp, p.maxHp, 'inside the ring takes no zone damage');
-  });
-});
-
-describe('projectiles', () => {
-  it('sweeps a fast projectile through a target between tick endpoints', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 5, z: 0 }] });
-    const state = createMatch(['owner', 'victim'], map);
-    const owner = state.players[0];
-    const victim = state.players[1];
-    owner.x = 0;
-    owner.z = 0;
-    victim.x = 5;
-    victim.z = 0;
-
-    state.effects.push({
-      id: state.nextEffectId++,
-      kind: 'projectile',
-      owner: owner.id,
-      x: 0,
-      z: 0,
-      vx: 300, // 10m this tick: skips over the target if not swept
-      vz: 0,
-      radius: 0.1,
-      damage: 10,
-      ttl: 5,
-      delay: 0,
-      root: 0,
-      traveled: 0,
-      maxDistance: 100,
-      stun: 0,
-    });
-
-    stepEffects(state, map);
-    assert.equal(victim.hp, victim.maxHp - 10);
-    assert.equal(state.effects.length, 0, 'projectile is consumed by the hit');
-  });
-
-  it('stops at a wall before a target behind it', () => {
-    const map = emptyMap({
-      spawns: [{ x: 0, z: 0 }, { x: 6, z: 0 }],
-      boxes: [{ x: 3, z: 0, hw: 0.5, hd: 2 }],
-    });
-    const state = createMatch(['owner', 'victim'], map);
-    const owner = state.players[0];
-    const victim = state.players[1];
-    owner.x = 0;
-    owner.z = 0;
-    victim.x = 6;
-    victim.z = 0;
-
-    const effect: EffectState = {
-      id: state.nextEffectId++,
-      kind: 'projectile',
-      owner: owner.id,
-      x: 0,
-      z: 0,
-      vx: 300,
-      vz: 0,
-      radius: 0.1,
-      damage: 10,
-      ttl: 5,
-      delay: 0,
-      root: 0,
-      traveled: 0,
-      maxDistance: 100,
-      stun: 0,
-    };
-    state.effects.push(effect);
-
-    stepEffects(state, map);
-    assert.equal(victim.hp, victim.maxHp, 'target behind the wall is untouched');
-    assert.equal(state.effects.length, 0, 'projectile dies on the wall');
-    assert.ok(effect.x >= 2.5 - 1e-9 && effect.x <= 2.5 + 1e-9, 'stops at the wall face');
+  it('damages players outside the ring', () => {
+    const m = arena([{ kit: 'thai_hu_kiem_tong', x: 200 }]);
+    const p = m.players[0];
+    m.tick = 151 * TICK_RATE;
+    runTicks(m, 1, { zone: true });
+    assert.ok(p.hp < p.maxHp);
+    approx(p.hp, p.maxHp - 6 * TICK_DT);
   });
 });
 
 describe('prediction reconcile', () => {
-  it('records pending input and replays it while the server ack is behind', () => {
-    const map = emptyMap();
-    const pred = new Prediction({ x: 0, z: 0 }, map, 'hoa_linh');
+  it('reconciles server state and replays unacknowledged inputs', () => {
+    const pred = new Prediction({ x: 0, z: 0 }, MAP, 'xich_diem_long_bang');
+    const server = createPlayer('local', 0, 0, 'xich_diem_long_bang');
+    server.ack = 0;
+    pred.reconcile(server);
+    assert.equal(pred.state.maxHp, 1100);
 
-    pred.applyLocal({ seq: 1, moveX: 1, moveZ: 0, aimX: 0, aimZ: 1 });
-    assert.equal(pred.pending.length, 1);
-    const predictedX = pred.state.x;
-    assert.ok(predictedX > 0);
+    pred.pending = [{ seq: 1, moveX: 0, moveZ: 1, aimX: 0, aimZ: 1 }];
+    const next = createPlayer('local', 0, 0, 'xich_diem_long_bang');
+    next.ack = 0;
+    next.hp = 800;
+    next.shield = 50;
+    next.drTicks = 60;
+    next.drPct = 0.35;
+    next.woundedTicks = 60;
+    next.slowTicks = 60;
+    next.slowPct = 0.3;
+    next.evadeTicks = 60;
+    next.evadePct = 0.35;
+    next.combo = 2;
 
-    pred.reconcile(createPlayer('local', 0, 0, 'hoa_linh'));
-    assert.equal(pred.pending.length, 1, 'unacked input stays pending');
-    assert.equal(pred.state.x, predictedX, 'pending input is replayed from the server state');
+    pred.reconcile(next);
+    assert.ok(pred.state.z > next.z, 'pending move was replayed');
+    assert.equal(pred.state.hp, 800);
+    assert.equal(pred.state.shield, 50);
+
+    const pose = pred.renderPose(1);
+    assert.equal(pose.hp, 800);
+    assert.equal(pose.maxHp, 1100);
+    assert.equal(pose.shield, 50);
+    assert.equal(pose.kit, 'xich_diem_long_bang');
+    assert.equal(pose.dr, true);
+    assert.equal(pose.wounded, true);
+    assert.equal(pose.slowed, true);
+    assert.equal(pose.evading, true);
+    assert.equal(pose.combo, 2);
+    assert.equal(pose.cast, null);
+
+    const withCast = createPlayer('local', 0, 0, 'xich_diem_long_bang');
+    withCast.ack = 1;
+    withCast.cast = {
+      ability: 'fire_dragon_fan',
+      slot: 0,
+      phase: 'windup',
+      ticks: 5,
+      elapsed: 0,
+      x: 5,
+      z: 0,
+      dx: 1,
+      dz: 0,
+      castId: 3,
+      pending: [{ at: 0, i: 0 }],
+      sx: 0,
+      sz: 0,
+    };
+    pred.pending = [];
+    pred.reconcile(withCast);
+    const castPose = pred.renderPose(0);
+    assert.equal(castPose.cast?.ability, 'fire_dragon_fan');
+    assert.equal(castPose.cast?.phase, 'windup');
+    assert.equal(castPose.cast?.ticks, 5);
   });
 
-  it('clears pending when the server acked and matches the server position', () => {
-    const map = emptyMap();
-    const pred = new Prediction({ x: 0, z: 0 }, map, 'hoa_linh');
-    pred.applyLocal({ seq: 1, moveX: 1, moveZ: 0, aimX: 0, aimZ: 1 });
-
-    pred.reconcile({ ...createPlayer('local', 0, 0, 'hoa_linh'), ack: 1, x: 42, z: 7 });
-    assert.equal(pred.pending.length, 0, 'acked input is dropped');
-    assert.equal(pred.state.x, 42);
-    assert.equal(pred.state.z, 7);
-  });
-});
-
-describe('damage telemetry', () => {
-  it('credits only HP damage after shield absorption', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 2, z: 0 }] });
-    const state = createMatch(['attacker', 'victim'], map);
-    const attacker = state.players[0];
-    const victim = state.players[1];
-    victim.shield = 50;
-    const hpBefore = victim.hp;
-
-    damagePlayer(state, victim, 80, attacker.id);
-    assert.equal(victim.shield, 0);
-    assert.equal(victim.hp, hpBefore - 30);
-    assert.equal(attacker.damageDealt, 30, 'shield absorption is not counted');
-  });
-
-  it('does not credit fully absorbed damage', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 2, z: 0 }] });
-    const state = createMatch(['attacker', 'victim'], map);
-    const attacker = state.players[0];
-    const victim = state.players[1];
-    victim.shield = 500;
-
-    damagePlayer(state, victim, 40, attacker.id);
-    assert.equal(victim.hp, victim.maxHp);
-    assert.equal(attacker.damageDealt, 0);
-  });
-
-  it('does not credit zone damage to any player', () => {
-    const map = emptyMap({ size: 300 });
-    const state = createMatch(['a'], map);
-    const p = state.players[0];
-    p.x = 60; // outside the 55m ring at 150s
-    state.tick = 150 * TICK_RATE;
-
-    stepMatch(state, new Map(), map);
-    assert.ok(p.hp < p.maxHp, 'zone still chips HP');
-    assert.equal(p.damageDealt, 0, 'zone damage has no owner credit');
-  });
-});
-
-describe('basic mechanics', () => {
-  it('mage basic splashes 40% of the hit within 2.2m of the target', () => {
-    const map = emptyMap({
-      spawns: [
-        { x: 0, z: 0 },
-        { x: 5, z: 0 },
-        { x: 6.2, z: 0 },
-        { x: 8.2, z: 0 },
-      ],
-    });
-    const state = createMatch(['mage', 'primary', 'near', 'far'], map);
-    const mage = state.players[0];
-    const primary = state.players[1];
-    const near = state.players[2];
-    const far = state.players[3];
-
-    tryBasicAttack(
-      state,
-      mage,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, attack: true, targetId: primary.id },
-      map,
-    );
-
-    assert.equal(primary.hp, primary.maxHp - 60);
-    assert.ok(
-      Math.abs(near.hp - (near.maxHp - 60 * 0.4)) < 1e-9,
-      'nearby enemy takes 40% of the primary hit',
-    );
-    assert.equal(far.hp, far.maxHp, 'enemy outside the splash radius is untouched');
-
-    const splashHit = state.hits.find((h) => h.amount === 24);
-    assert.ok(splashHit, 'splash emits its own hit event');
-    assert.equal(splashHit?.kit, 'hoa_linh');
-    assert.equal(splashHit?.basic, undefined, 'splash is not a basic hit');
-  });
-
-  it('assassin basic deals 30% extra below 35% HP', () => {
-    const map = emptyMap({
-      spawns: [
-        { x: 0, z: 0 },
-        { x: 2, z: 0 },
-      ],
-    });
-    const state = createMatch(['assassin', 'victim'], map);
-    const assassin = state.players[0];
-    const victim = state.players[1];
-    assassin.kit = 'hac_anh';
-
-    victim.hp = victim.maxHp * 0.34;
-    const lowHp = victim.hp;
-    tryBasicAttack(
-      state,
-      assassin,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, attack: true, targetId: victim.id },
-      map,
-    );
-    assert.ok(Math.abs(victim.hp - (lowHp - 80 * 1.3)) < 1e-9);
-    assert.equal(state.hits[0]?.amount, 104);
-
-    victim.hp = victim.maxHp * 0.5;
-    assassin.atkCd = 0;
-    const healthy = victim.hp;
-    tryBasicAttack(
-      state,
-      assassin,
-      { seq: 2, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, attack: true, targetId: victim.id },
-      map,
-    );
-    assert.ok(Math.abs(victim.hp - (healthy - 80)) < 1e-9, 'no bonus at 50% HP');
-  });
-
-  it('tank basic deals 25% extra while shielded', () => {
-    const map = emptyMap({
-      spawns: [
-        { x: 0, z: 0 },
-        { x: 2, z: 0 },
-      ],
-    });
-    const state = createMatch(['tank', 'victim'], map);
-    const tank = state.players[0];
-    const victim = state.players[1];
-    tank.kit = 'thiet_bich';
-
-    tryBasicAttack(
-      state,
-      tank,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, attack: true, targetId: victim.id },
-      map,
-    );
-    assert.ok(Math.abs(victim.hp - (victim.maxHp - 70)) < 1e-9, 'base damage without shield');
-
-    tank.atkCd = 0;
-    tank.shield = 120;
-    const before = victim.hp;
-    tryBasicAttack(
-      state,
-      tank,
-      { seq: 2, moveX: 0, moveZ: 0, aimX: 0, aimZ: 1, attack: true, targetId: victim.id },
-      map,
-    );
-    assert.ok(Math.abs(victim.hp - (before - 70 * 1.25)) < 1e-9, 'shielded hit is 25% stronger');
-  });
-
-  it('tags hit events with the owner kit', () => {
-    const map = emptyMap({
-      spawns: [
-        { x: 0, z: 0 },
-        { x: 2, z: 0 },
-      ],
-    });
-    const state = createMatch(['attacker', 'victim'], map);
-    state.players[0].kit = 'hac_anh';
-
-    damagePlayer(state, state.players[1], 10, 'attacker');
-    assert.equal(state.hits[0]?.kit, 'hac_anh');
-    assert.equal(state.hits[0]?.basic, undefined);
-  });
-});
-
-describe('facing', () => {
-  it('stepPlayer faces movement, never the aim vector', () => {
-    const map = emptyMap();
-    const p = createPlayer('a', 0, 0);
-
-    stepPlayer(p, { seq: 1, moveX: 0, moveZ: 1, aimX: 1, aimZ: 0 }, map, TICK_DT);
-    assert.ok(Math.abs(p.yaw) < 1e-9, 'moving +Z faces +Z');
-
-    p.x = 0;
-    p.z = 0;
-    p.vx = 0;
-    p.vz = 0;
-    stepPlayer(p, { seq: 2, moveX: 1, moveZ: 0, aimX: 0, aimZ: 1 }, map, TICK_DT);
-    assert.ok(Math.abs(p.yaw - Math.PI / 2) < 1e-9, 'moving +X faces +X');
-  });
-
-  it('a basic attack faces its target and beats movement for the tick', () => {
-    const map = emptyMap({
-      spawns: [
-        { x: 0, z: 0 },
-        { x: 0, z: 3 },
-      ],
-    });
-    const state = createMatch(['attacker', 'victim'], map);
-    const input: PlayerInput = {
+  it('predicts local casts, exposes effects and drops rejected cids', () => {
+    const pred = new Prediction({ x: 0, z: 0 }, MAP, 'thai_hu_kiem_tong');
+    const cast = pred.applyLocal({
       seq: 1,
-      moveX: 1,
+      moveX: 0,
       moveZ: 0,
       aimX: 0,
       aimZ: 1,
       attack: true,
-      targetId: 'victim',
-    };
-
-    stepMatch(state, new Map([['attacker', [input]]]), map);
-    const attacker = state.players[0];
-    assert.ok(Math.abs(attacker.yaw) < 1e-9, 'faces the +Z target, not +X movement');
-    assert.ok(attacker.x > 0, 'movement still applies');
-  });
-
-  it('a cast faces its cast direction and beats movement for the tick', () => {
-    const map = emptyMap();
-    const state = createMatch(['caster'], map);
-    const input: PlayerInput = {
-      seq: 1,
-      moveX: 0,
-      moveZ: 1,
-      aimX: 0,
-      aimZ: 1,
-      cast: { slot: 0, x: 5, z: 0 },
-    };
-
-    stepMatch(state, new Map([['caster', [input]]]), map);
-    assert.ok(Math.abs(state.players[0].yaw - Math.PI / 2) < 1e-9);
-  });
-
-  it('prediction faces aim for a target-locked local basic', () => {
-    const map = emptyMap();
-    const pred = new Prediction({ x: 0, z: 0 }, map, 'hoa_linh');
-
-    pred.applyLocal({
-      seq: 1,
-      moveX: 0,
-      moveZ: 1,
-      aimX: 1,
-      aimZ: 0,
-      attack: true,
-      targetId: 'victim',
+      acid: 77,
     });
-    assert.ok(Math.abs(pred.state.yaw - Math.PI / 2) < 1e-9);
-  });
-});
+    assert.equal(cast?.kind, 'basic');
+    assert.equal(cast?.ability, 'sword_basic');
+    assert.equal(pred.wasPredicted(77), true);
 
-describe('status: Burn', () => {
-  it('applies Burn from basic, Fire Ring and Fireball, capped at 3 stacks', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 4, z: 0 }] });
-    const state = createMatch(['mage', 'victim'], map);
-    const mage = state.players[0];
-    const victim = state.players[1];
-
-    tryBasicAttack(
-      state,
-      mage,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 1, aimZ: 0, attack: true, targetId: 'victim' },
-      map,
-    );
-    assert.equal(victim.burnStacks, 1, 'basic applies 1 Burn');
-    assert.equal(victim.burnTicks, 3 * TICK_RATE);
-    assert.equal(victim.burnOwner, 'mage');
-
-    assert.ok(tryCast(state, mage, { slot: 1, x: 4, z: 0 }, map));
-    assert.equal(victim.burnStacks, 2, 'Fire Ring applies 1 Burn after its damage');
-    assert.equal(victim.rootTicks, TICK_RATE);
-    assert.equal(victim.burnTicks, 3 * TICK_RATE, 'new Burn refreshes the timer');
-
-    assert.ok(tryCast(state, mage, { slot: 0, x: 4, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-    assert.equal(victim.burnStacks, 3, 'Fireball adds 2 Burn but caps at 3');
-    assert.equal(victim.burnTicks, 3 * TICK_RATE);
-    assert.equal(victim.burnOwner, 'mage');
-  });
-
-  it('ticks 8 DPS per stack for 3s, credits the owner and emits no hit numbers', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 4, z: 0 }] });
-    const state = createMatch(['mage', 'victim'], map);
-    const mage = state.players[0];
-    const victim = state.players[1];
-
-    tryBasicAttack(
-      state,
-      mage,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 1, aimZ: 0, attack: true, targetId: 'victim' },
-      map,
-    );
-    assert.ok(tryCast(state, mage, { slot: 0, x: 4, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-    assert.equal(victim.burnStacks, 3);
-
-    const before = victim.hp;
-    state.hits = [];
-    for (let i = 0; i < 3 * TICK_RATE; i++) {
-      stepMatch(state, new Map(), map, { zone: false, end: false });
+    for (let i = 0; i < Math.ceil(0.25 * TICK_RATE) + 2; i++) {
+      pred.applyLocal({ seq: 2 + i, moveX: 0, moveZ: 0, aimX: 0, aimZ: 2 });
     }
+    const effects = [...pred.localEffectPoses().values()];
+    assert.ok(effects.length > 0, 'local projectile exists');
+    const shot = effects.find((e) => e.ability === 'sword_basic');
+    assert.equal(shot?.kind, 'projectile');
+    assert.equal(shot?.shape, 'projectile');
+    assert.equal(shot?.cid, 77);
 
-    assert.ok(
-      Math.abs(victim.hp - (before - 3 * 8 * 3)) < 1e-6,
-      '3 stacks deal 8 DPS each for 3s',
-    );
-    assert.equal(state.hits.length, 0, 'Burn ticks stay below the hit-number threshold');
-    assert.equal(victim.burnStacks, 0);
-    assert.equal(victim.burnTicks, 0);
-    assert.equal(victim.burnOwner, '');
-    assert.ok(Math.abs(mage.damageDealt - (60 + 140 + 72)) < 1e-6, 'Burn damage is credited');
-  });
-
-  it('meteor adds 40 per Burn stack and clears Burn', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 5, z: 0 }] });
-    const state = createMatch(['mage', 'victim'], map);
-    const mage = state.players[0];
-    const victim = state.players[1];
-    victim.burnStacks = 2;
-    victim.burnTicks = 3 * TICK_RATE;
-    victim.burnOwner = 'mage';
-
-    const before = victim.hp;
-    assert.ok(tryCast(state, mage, { slot: 3, x: 5, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-
-    assert.ok(
-      Math.abs(victim.hp - (before - (350 + 2 * 40))) < 1e-6,
-      'meteor gains +40 damage per Burn stack',
-    );
-    assert.equal(victim.burnStacks, 0, 'meteor consumes Burn');
-    assert.equal(victim.burnTicks, 0);
-    assert.equal(victim.burnOwner, '');
-  });
-});
-
-describe('status: Mark', () => {
-  it('Q dash marks hit targets and the assassin basic consumes it for +25%', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 3, z: 0 }] });
-    const state = createMatch(['assassin', 'victim'], map);
-    const assassin = state.players[0];
-    const victim = state.players[1];
-    assassin.kit = 'hac_anh';
-
-    assert.ok(tryCast(state, assassin, { slot: 0, x: 3, z: 0 }, map));
-    assert.equal(victim.markTicks, 3 * TICK_RATE, 'Lướt marks its hit target');
-    assert.equal(victim.markOwner, 'assassin');
-    assert.equal(victim.hp, victim.maxHp - 150);
-
-    const before = victim.hp;
-    tryBasicAttack(
-      state,
-      assassin,
-      { seq: 1, moveX: 0, moveZ: 0, aimX: 1, aimZ: 0, attack: true, targetId: 'victim' },
-      map,
-    );
-    assert.ok(Math.abs(victim.hp - (before - 80 * 1.25)) < 1e-9, 'marked basic is +25%');
-    assert.equal(victim.markTicks, 0, 'basic consumes Mark');
-    assert.equal(victim.markOwner, '');
-  });
-
-  it('E shuriken marks its target and Mark expires after 3s', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 4, z: 0 }] });
-    const state = createMatch(['assassin', 'victim'], map);
-    const assassin = state.players[0];
-    const victim = state.players[1];
-    assassin.kit = 'hac_anh';
-
-    assert.ok(tryCast(state, assassin, { slot: 1, x: 4, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-    assert.equal(victim.hp, victim.maxHp - 120);
-    assert.equal(victim.markTicks, 3 * TICK_RATE);
-    assert.equal(victim.markOwner, 'assassin');
-
-    for (let i = 0; i < 3 * TICK_RATE; i++) {
-      stepMatch(state, new Map(), map, { zone: false, end: false });
-    }
-    assert.equal(victim.markTicks, 0, 'Mark expires after 3s');
-    assert.equal(victim.markOwner, '');
-  });
-
-  it('Ám Sát adds 25% only for the same assassin and consumes the Mark', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 2, z: 0 }] });
-    const state = createMatch(['assassin', 'victim'], map);
-    const assassin = state.players[0];
-    const victim = state.players[1];
-    assassin.kit = 'hac_anh';
-
-    victim.markTicks = 3 * TICK_RATE;
-    victim.markOwner = 'assassin';
-    const before = victim.hp;
-    assert.ok(tryCast(state, assassin, { slot: 3, x: 2, z: 0 }, map));
-    assert.ok(
-      Math.abs(victim.hp - (before - 250 * 1.25)) < 1e-9,
-      'Ám Sát gains +25% against its own Mark',
-    );
-    assert.equal(victim.markTicks, 0);
-    assert.equal(victim.markOwner, '');
-
-    victim.markTicks = 3 * TICK_RATE;
-    victim.markOwner = 'other';
-    assassin.cd[3] = 0;
-    const foreignBefore = victim.hp;
-    assert.ok(tryCast(state, assassin, { slot: 3, x: 2, z: 0 }, map));
-    assert.ok(
-      Math.abs(victim.hp - (foreignBefore - 250)) < 1e-9,
-      'a Mark from another assassin grants no bonus',
-    );
-    assert.equal(victim.markTicks, 3 * TICK_RATE, 'foreign Mark is not consumed');
-  });
-});
-
-describe('status: Sunder', () => {
-  it('R hook applies Sunder and amplifies all damage after dome', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 4, z: 0 }] });
-    const state = createMatch(['tank', 'victim'], map);
-    const tank = state.players[0];
-    const victim = state.players[1];
-    tank.kit = 'thiet_bich';
-
-    assert.ok(tryCast(state, tank, { slot: 2, x: 4, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-    assert.equal(victim.sunderTicks, 3 * TICK_RATE, 'hook applies Sunder');
-    assert.equal(victim.hp, victim.maxHp - 80, 'hook damage itself is not amplified');
-
-    const before = victim.hp;
-    damagePlayer(state, victim, 100, tank.id);
-    assert.ok(Math.abs(victim.hp - (before - 100 * 1.15)) < 1e-9, 'Sunder amplifies damage');
-
-    victim.domeTicks = 30;
-    victim.domeReduction = 0.4;
-    const domeBefore = victim.hp;
-    damagePlayer(state, victim, 100, tank.id);
-    assert.ok(
-      Math.abs(victim.hp - (domeBefore - 100 * 0.6 * 1.15)) < 1e-9,
-      'Sunder applies after dome reduction',
-    );
-  });
-
-  it('Sunder expires after 3s and stops amplifying', () => {
-    const map = emptyMap({ spawns: [{ x: 0, z: 0 }, { x: 4, z: 0 }] });
-    const state = createMatch(['tank', 'victim'], map);
-    const tank = state.players[0];
-    const victim = state.players[1];
-    tank.kit = 'thiet_bich';
-
-    assert.ok(tryCast(state, tank, { slot: 2, x: 4, z: 0 }, map));
-    stepEffectsUntilDone(state, map);
-    assert.equal(victim.sunderTicks, 3 * TICK_RATE);
-
-    for (let i = 0; i < 3 * TICK_RATE; i++) {
-      stepMatch(state, new Map(), map, { zone: false, end: false });
-    }
-    assert.equal(victim.sunderTicks, 0, 'Sunder expires after 3s');
-
-    const before = victim.hp;
-    damagePlayer(state, victim, 100, tank.id);
-    assert.ok(Math.abs(victim.hp - (before - 100)) < 1e-9, 'expired Sunder no longer amplifies');
+    pred.removePredicted(77);
+    assert.equal(pred.wasPredicted(77), false);
+    assert.equal([...pred.localEffectPoses().values()].some((e) => e.ability === 'sword_basic'), false);
   });
 });

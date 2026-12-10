@@ -1,11 +1,12 @@
+import type { ShapeKind } from './skill';
+
 export interface Vec2 {
   x: number;
   z: number;
 }
 
 export type Slot = 0 | 1 | 2 | 3;
-export type AbilityRole = 'poke' | 'cc' | 'burst' | 'defense' | 'mobility';
-export type CastType = 'direction' | 'point' | 'self';
+export type CastPhase = 'windup' | 'active' | 'recovery';
 
 export interface CastInput {
   slot: Slot;
@@ -13,6 +14,8 @@ export interface CastInput {
   z: number;
   /** Client-side id used to reconcile the predicted effect with the server one. */
   cid?: number;
+  /** Locked enemy for `target` casts. */
+  targetId?: string;
 }
 
 export interface PlayerInput {
@@ -23,12 +26,41 @@ export interface PlayerInput {
   aimZ: number;
   cast?: CastInput;
   attack?: boolean;
-  /** Client-side id for the predicted basic attack projectile. */
+  /** Client-side id for the predicted basic attack. */
   acid?: number;
   /** Explicit basic attack target; falls back to the nearest visible enemy. */
   targetId?: string;
   /** Opt-in loot interaction (kit equip). */
   interact?: boolean;
+}
+
+/** One cast's deterministic timeline state; basic attacks use slot -1. */
+export interface CastState {
+  /** Ability or basic id. */
+  ability: string;
+  slot: number;
+  phase: CastPhase;
+  /** Remaining ticks in the current phase. */
+  ticks: number;
+  /** Ticks since the active phase started; 0 during windup. */
+  elapsed: number;
+  /** Aim point snapshotted when the windup started. */
+  x: number;
+  z: number;
+  /** Unit cast direction. */
+  dx: number;
+  dz: number;
+  targetId?: string;
+  cid?: number;
+  /** Unique per cast; effects spawned by this cast carry it. */
+  castId: number;
+  /** Outstanding hits: active-relative tick and index into the def's hit list. */
+  pending: { at: number; i: number }[];
+  /** Caster position at active start (line origin). */
+  sx: number;
+  sz: number;
+  /** Basic combo step used by this swing (0 for skills). */
+  step: number;
 }
 
 export interface PlayerState {
@@ -40,33 +72,39 @@ export interface PlayerState {
   yaw: number;
   hp: number;
   maxHp: number;
+  /** Attack stat; damage defs are fractions of it. */
+  atk: number;
   ack: number;
   kit: string;
   /** Remaining cooldown ticks per slot. */
   cd: [number, number, number, number];
   /** Remaining ticks until the next basic attack. */
   atkCd: number;
+  /** Global cooldown ticks shared by every offensive cast. */
+  gcdTicks: number;
+  cast: CastState | null;
+  nextCastId: number;
   shield: number;
   shieldTicks: number;
   rootTicks: number;
   stunTicks: number;
-  stealthTicks: number;
-  stacks: number;
-  stackTicks: number;
-  /** Hỏa Linh Burn stacks (max 3); refreshed by each new application. */
-  burnStacks: number;
-  /** Remaining Burn ticks before the stacks expire. */
-  burnTicks: number;
-  /** Player credited for Burn tick damage, including the final tick. */
-  burnOwner: string;
-  /** Remaining Hắc Ảnh Mark ticks; consumed by the marker's basic or Ám Sát. */
-  markTicks: number;
-  /** Assassin id that applied the current Mark. */
-  markOwner: string;
-  /** Remaining Thiết Bích Sunder ticks; amplifies all incoming damage. */
-  sunderTicks: number;
-  domeTicks: number;
-  domeReduction: number;
+  /** Heal received is halved while this is positive. */
+  woundedTicks: number;
+  slowTicks: number;
+  slowPct: number;
+  evadeTicks: number;
+  evadePct: number;
+  drTicks: number;
+  drPct: number;
+  /** Buff speed bonus fraction while speedTicks > 0. */
+  speedTicks: number;
+  speedPct: number;
+  /** Basic combo step and the idle timer that resets it. */
+  combo: number;
+  comboTicks: number;
+  /** Consecutive-CC counter inside the diminishing window. */
+  ccCount: number;
+  ccTick: number;
   /** Remaining channel ticks while equipping a looted kit. */
   swapTicks: number;
   swapKit: string;
@@ -79,29 +117,70 @@ export interface PlayerState {
   isBot?: boolean;
 }
 
+/** Pre-resolved status attached to an effect, durations in ticks. */
+export interface StatusTick {
+  kind: 'stun' | 'root' | 'wounded' | 'slow';
+  ticks: number;
+  chance: number;
+  amount: number;
+  primaryOnly: boolean;
+}
+
+/** Runtime data for a persistent ground field. */
+export interface FieldState {
+  radius: number;
+  interval: number;
+  tickIn: number;
+  damage: number;
+  volleyEvery: number;
+  volleyIn: number;
+  beyond: number;
+  volleyDamage: number;
+  volleySpeed: number;
+}
+
 export interface EffectState {
   id: number;
-  kind: 'projectile' | 'aoe';
+  kind: 'projectile' | 'burst' | 'field';
   owner: string;
+  ability: string;
+  castId: number;
   x: number;
   z: number;
+  /** Projectile velocity; burst cone/line direction (unit). */
   vx: number;
   vz: number;
   radius: number;
+  /** Cone aperture in degrees. */
+  angle: number;
+  /** Line length. */
+  length: number;
+  /** Absolute HP damage at the base distance. */
   damage: number;
+  /** Absolute HP damage at `damageRange`; 0 = no ramp. */
+  damageTo: number;
+  damageRange: number;
   ttl: number;
   delay: number;
-  root: number;
   traveled: number;
   maxDistance: number;
+  pierce: boolean;
+  /** Enemies already hit by this projectile. */
+  hitIds: number[];
+  /** Per-cast hit cap on one enemy; 0 = unlimited. */
+  maxPerTarget: number;
+  status: StatusTick[];
+  /** Status duration scale at `statusRange`; 0 = no ramp. */
+  statusTo: number;
+  statusRange: number;
+  field: FieldState | null;
   cid?: number;
-  /** Slot (0..3) of the ability that spawned the effect, for kit-specific VFX. */
-  slot?: Slot;
-  /** Caster's kit id at spawn time, for kit-specific VFX. */
-  kit?: string;
-  execute?: number;
-  stun: number;
-  pull?: boolean;
+  slot: number;
+  shape: ShapeKind;
+  /** Primary cast target (locked enemy) for target skills. */
+  primary?: string;
+  /** Basic combo step 4: heavier hit feedback. */
+  heavy?: boolean;
 }
 
 export interface LootItem {
@@ -142,8 +221,14 @@ export interface HitEvent {
   sx?: number;
   sz?: number;
   basic?: boolean;
+  /** Ability id that caused the hit, for VFX/audio. */
+  ability?: string;
   /** Kit id of the damage owner at the moment of the hit. */
   kit?: string;
+  /** The defender dodged (evade buff); amount is 0. */
+  evaded?: boolean;
+  /** Heavy hit (basic combo step 4). */
+  heavy?: boolean;
 }
 
 export interface StepOptions {
@@ -161,6 +246,9 @@ export interface KillEvent {
 export interface ActionEvent {
   owner: string;
   kind: 'basic' | 'cast';
+  ability: string;
+  /** Basic combo step (0..3). */
+  step?: number;
   slot?: Slot;
   x: number;
   z: number;
@@ -179,4 +267,6 @@ export interface MatchState {
   kills: KillEvent[];
   /** Successful combat actions since the last snapshot drain. */
   actions: ActionEvent[];
+  /** Hits per `${castId}:${targetId}` for fan caps; pruned with the cast's effects. */
+  castHits: Record<string, number>;
 }

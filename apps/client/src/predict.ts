@@ -1,7 +1,7 @@
 import {
-  KITS,
   TICK_DT,
   TICK_RATE,
+  createPlayer,
   stepEffects,
   stepPlayer,
   tryBasicAttack,
@@ -22,24 +22,55 @@ export interface Pose {
   maxHp: number;
   alive: boolean;
   shield: number;
-  domeTicks: number;
-  burnStacks: number;
-  marked: boolean;
-  sunder: boolean;
   kit: string;
+  dr: boolean;
+  wounded: boolean;
+  slowed: boolean;
+  evading: boolean;
+  stunned: boolean;
+  rooted: boolean;
+  combo: number;
+  cast: {
+    ability: string;
+    slot: number;
+    phase: 'windup' | 'active' | 'recovery';
+    ticks: number;
+    step?: number;
+    /** Snapshotted aim point of this cast. */
+    x: number;
+    z: number;
+    /** Unit cast direction. */
+    dx: number;
+    dz: number;
+  } | null;
 }
 
 export interface EffectPose {
   id: number;
-  kind: 'projectile' | 'aoe';
+  kind: 'projectile' | 'burst' | 'field';
+  ability: string;
+  shape: 'circle' | 'cone' | 'line' | 'projectile' | 'self';
   x: number;
   z: number;
+  vx: number;
+  vz: number;
   radius: number;
+  angle: number;
+  length: number;
+  ttl: number;
   delay: number;
   owner: string;
   cid?: number;
-  slot?: number;
-  kit?: string;
+  slot: number;
+}
+
+/** Action the local prediction actually started this input, for immediate VFX/audio. */
+export interface StartedAction {
+  kind: 'basic' | 'cast';
+  ability: string;
+  slot: number;
+  /** Basic only: combo step index used by this swing. */
+  combo: number;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -49,16 +80,20 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + d * t;
 }
 
-export class Prediction {
-  state: PlayerState;
-  pending: PlayerInput[] = [];
-  private map: MapData;
-  private ex = 0;
-  private ez = 0;
-  private prevX: number;
-  private prevZ: number;
-  private prevYaw: number;
-  private fx: MatchState = {
+function clonePlayer(p: PlayerState): PlayerState {
+  return {
+    ...p,
+    cd: [p.cd[0], p.cd[1], p.cd[2], p.cd[3]],
+    swapCd: [p.swapCd[0], p.swapCd[1], p.swapCd[2], p.swapCd[3]],
+    cast: p.cast
+      ? { ...p.cast, pending: p.cast.pending.map((hit) => ({ at: hit.at, i: hit.i })) }
+      : null,
+  };
+}
+
+/** Fresh scratch match used to replay unacknowledged inputs without spawning effects. */
+function makeMatch(): MatchState {
+  return {
     tick: 0,
     players: [],
     effects: [],
@@ -70,136 +105,83 @@ export class Prediction {
     hits: [],
     kills: [],
     actions: [],
+    castHits: {},
   };
-  private pendingCasts: { seq: number; slot: number }[] = [];
-  private pendingBasics: number[] = [];
-  private cidToEffect = new Map<number, number>();
+}
+
+export class Prediction {
+  state: PlayerState;
+  pending: PlayerInput[] = [];
+  private map: MapData;
+  private ex = 0;
+  private ez = 0;
+  private prevX: number;
+  private prevZ: number;
+  private prevYaw: number;
+  private fx: MatchState = makeMatch();
+  private replay: MatchState = makeMatch();
+  /** Predicted cast id → the client cid carried by its effects. */
+  private castCids = new Map<number, number>();
+  private cidCasts = new Map<number, number>();
   private recentCids = new Map<number, number>();
-  private swung = false;
+  private rejected = new Set<number>();
 
   constructor(spawn: { x: number; z: number }, map: MapData, kit: string) {
     this.map = map;
-    const maxHp = KITS[kit]?.hp ?? 1000;
-    this.state = {
-      id: 'local',
-      x: spawn.x,
-      z: spawn.z,
-      vx: 0,
-      vz: 0,
-      yaw: 0,
-      hp: maxHp,
-      maxHp,
-      ack: 0,
-      kit,
-      cd: [0, 0, 0, 0],
-      atkCd: 0,
-      shield: 0,
-      shieldTicks: 0,
-      rootTicks: 0,
-      stunTicks: 0,
-      stealthTicks: 0,
-      stacks: 0,
-      stackTicks: 0,
-      burnStacks: 0,
-      burnTicks: 0,
-      burnOwner: '',
-      markTicks: 0,
-      markOwner: '',
-      sunderTicks: 0,
-      domeTicks: 0,
-      domeReduction: 0,
-      swapTicks: 0,
-      swapKit: '',
-      swapCd: [0, 0, 0, 0],
-      alive: true,
-      kills: 0,
-      damageDealt: 0,
-    };
+    this.state = createPlayer('local', spawn.x, spawn.z, kit);
     this.prevX = spawn.x;
     this.prevZ = spawn.z;
     this.prevYaw = 0;
   }
 
-  applyLocal(input: PlayerInput): void {
+  /** Runs one local input exactly like `stepMatch` does for a single actor. */
+  applyLocal(input: PlayerInput): StartedAction | null {
     this.prevX = this.state.x;
     this.prevZ = this.state.z;
     this.prevYaw = this.state.yaw;
 
     this.fx.tick++;
-    this.fx.players = [this.state];
-    this.fx.actions = [];
-    const castOk = input.cast ? this.predictCast(input) : false;
+    this.fx.players.length = 0;
+    this.fx.players.push(this.state);
+    this.fx.actions.length = 0;
+    this.fx.hits.length = 0;
+    this.fx.kills.length = 0;
 
-    let basic = false;
-    if (input.attack && tryBasicAttack(this.fx, this.state, input, this.map)) {
-      basic = true;
-      this.swung = true;
-      if (input.acid !== undefined) {
-        this.recentCids.set(input.acid, performance.now() + 3000);
-        this.pendingBasics.push(input.seq);
+    let action: StartedAction | null = null;
+    if (input.cast && tryCast(this.fx, this.state, input.cast, this.map)) {
+      const cast = this.state.cast;
+      if (cast) {
+        this.bindCid(cast.castId, input.cast.cid);
+        action = { kind: 'cast', ability: cast.ability, slot: cast.slot, combo: 0 };
       }
     }
 
-    let facing: number | undefined;
-    if (basic && input.targetId !== undefined) {
-      // No remote target locally; aim matches the server-side target facing.
-      facing = Math.atan2(input.aimX, input.aimZ);
-    } else if (castOk || basic) {
-      facing = this.state.yaw;
+    const combo = this.state.combo;
+    if (input.attack && tryBasicAttack(this.fx, this.state, input, this.map)) {
+      const cast = this.state.cast;
+      if (cast) {
+        this.bindCid(cast.castId, input.acid);
+        action = { kind: 'basic', ability: cast.ability, slot: -1, combo };
+      }
     }
 
-    stepPlayer(this.state, input, this.map, TICK_DT);
-    if (facing !== undefined) this.state.yaw = facing;
+    stepPlayer(this.fx, this.state, input, this.map, TICK_DT);
     this.pending.push(input);
     if (this.pending.length > 120) this.pending.shift();
 
-    this.fx.players = [this.state];
     stepEffects(this.fx, this.map);
 
-    for (const [cid, id] of this.cidToEffect) {
-      if (!this.fx.effects.some((e) => e.id === id)) this.cidToEffect.delete(cid);
-    }
-
+    this.pruneCasts();
     const now = performance.now();
     for (const [cid, expires] of this.recentCids) {
       if (expires < now) this.recentCids.delete(cid);
     }
+    return action;
   }
 
-  /** True when this cid belongs to a projectile we already render locally. */
+  /** True when this cid belongs to a cast we already render locally. */
   wasPredicted(cid: number): boolean {
     return this.recentCids.has(cid);
-  }
-
-  consumeSwing(): boolean {
-    const s = this.swung;
-    this.swung = false;
-    return s;
-  }
-
-  /** Runs the same cast code locally so VFX and cooldown are immediate. */
-  private predictCast(input: PlayerInput): boolean {
-    const cast = input.cast;
-    if (!cast) return false;
-
-    const before = this.fx.effects.length;
-    if (!tryCast(this.fx, this.state, cast, this.map)) return false;
-
-    this.pendingCasts.push({ seq: input.seq, slot: cast.slot });
-    if (cast.cid !== undefined) this.recentCids.set(cast.cid, performance.now() + 3000);
-    if (cast.cid !== undefined && this.fx.effects.length > before) {
-      const eff = this.fx.effects[this.fx.effects.length - 1];
-      if (eff) this.cidToEffect.set(cast.cid, eff.id);
-    }
-    return true;
-  }
-
-  /** Server refused the cast: drop the ghost before it flies anywhere. */
-  removePredicted(cid: number): void {
-    const id = this.cidToEffect.get(cid);
-    if (id === undefined) return;
-    this.fx.effects = this.fx.effects.filter((e) => e.id !== id);
-    this.cidToEffect.delete(cid);
   }
 
   localEffectPoses(): Map<number, EffectPose> {
@@ -208,47 +190,74 @@ export class Prediction {
       out.set(-e.id, {
         id: -e.id,
         kind: e.kind,
+        ability: e.ability,
+        shape: e.shape,
         x: e.x,
         z: e.z,
+        vx: e.vx,
+        vz: e.vz,
         radius: e.radius,
+        angle: e.angle,
+        length: e.length,
+        ttl: e.ttl,
         delay: e.delay,
         owner: this.state.id,
-        cid: e.cid,
+        cid: e.cid ?? this.castCids.get(e.castId),
         slot: e.slot,
-        kit: e.kit,
       });
     }
     return out;
   }
 
-  /** Server state at ack, then replay every input the server has not seen. */
+  /** Server refused the cast: drop the ghost before it flies anywhere. */
+  removePredicted(cid: number): void {
+    this.recentCids.delete(cid);
+    this.rejected.add(cid);
+    const castId = this.cidCasts.get(cid);
+    this.cidCasts.delete(cid);
+    if (castId === undefined) return;
+    this.castCids.delete(castId);
+    this.fx.effects = this.fx.effects.filter((e) => e.castId !== castId);
+    this.pending = this.pending.filter((i) => i.cast?.cid !== cid);
+  }
+
+  /** Server state at ack, then every input the server has not seen replayed in order. */
   reconcile(server: PlayerState): void {
     if (!server.alive) {
       this.pending = [];
-      this.pendingCasts = [];
-      this.pendingBasics = [];
       this.fx.effects = [];
-      this.cidToEffect.clear();
+      this.castCids.clear();
+      this.cidCasts.clear();
       this.recentCids.clear();
-      this.state = { ...server };
+      this.state = clonePlayer(server);
       this.ex = 0;
       this.ez = 0;
+      this.prevX = server.x;
+      this.prevZ = server.z;
+      this.prevYaw = server.yaw;
       return;
     }
 
     this.pending = this.pending.filter((i) => i.seq > server.ack);
-    this.pendingCasts = this.pendingCasts.filter((c) => c.seq > server.ack);
-    this.pendingBasics = this.pendingBasics.filter((s) => s > server.ack);
 
-    const s: PlayerState = { ...server, cd: [...server.cd] };
-    for (const i of this.pending) stepPlayer(s, i, this.map, TICK_DT);
+    const s = clonePlayer(server);
+    const fx = this.replay;
+    fx.tick++;
+    fx.players.length = 0;
+    fx.players.push(s);
+    fx.effects.length = 0;
+    fx.castHits = {};
+    fx.actions.length = 0;
+    fx.hits.length = 0;
+    fx.kills.length = 0;
 
-    // Keep predicted cooldowns alive until the server has actually seen them.
-    for (const c of this.pendingCasts) {
-      s.cd[c.slot] = Math.max(s.cd[c.slot], this.state.cd[c.slot]);
-    }
-    if (this.pendingBasics.length > 0) {
-      s.atkCd = Math.max(s.atkCd, this.state.atkCd);
+    for (const input of this.pending) {
+      const cid = input.cast?.cid;
+      if (input.cast && (cid === undefined || !this.rejected.has(cid))) {
+        tryCast(fx, s, input.cast, this.map);
+      }
+      if (input.attack) tryBasicAttack(fx, s, input, this.map);
+      stepPlayer(fx, s, input, this.map, TICK_DT);
     }
 
     this.ex = this.state.x - s.x;
@@ -278,12 +287,43 @@ export class Prediction {
       maxHp: s.maxHp,
       alive: s.alive,
       shield: s.shield,
-      domeTicks: s.domeTicks,
-      burnStacks: s.burnStacks,
-      marked: s.markTicks > 0,
-      sunder: s.sunderTicks > 0,
       kit: s.kit,
+      dr: s.drTicks > 0,
+      wounded: s.woundedTicks > 0,
+      slowed: s.slowTicks > 0,
+      evading: s.evadeTicks > 0,
+      stunned: s.stunTicks > 0,
+      rooted: s.rootTicks > 0,
+      combo: s.combo,
+      cast: s.cast,
     };
+  }
+
+  private bindCid(castId: number, cid: number | undefined): void {
+    if (cid === undefined) return;
+    const prev = this.cidCasts.get(cid);
+    if (prev !== undefined) this.castCids.delete(prev);
+    this.castCids.set(castId, cid);
+    this.cidCasts.set(cid, castId);
+    this.recentCids.set(cid, performance.now() + 8000);
+  }
+
+  /** Drop cast→cid entries once neither the cast nor any of its effects remain. */
+  private pruneCasts(): void {
+    for (const castId of this.castCids.keys()) {
+      if (this.state.cast?.castId === castId) continue;
+      let alive = false;
+      for (const e of this.fx.effects) {
+        if (e.castId === castId) {
+          alive = true;
+          break;
+        }
+      }
+      if (alive) continue;
+      const cid = this.castCids.get(castId);
+      this.castCids.delete(castId);
+      if (cid !== undefined && this.cidCasts.get(cid) === castId) this.cidCasts.delete(cid);
+    }
   }
 }
 
@@ -355,11 +395,15 @@ export class Interpolator {
         maxHp: pb.maxHp,
         alive: pb.alive,
         shield: pb.shield,
-        domeTicks: pb.domeTicks,
-        burnStacks: pb.burnStacks,
-        marked: pb.markTicks > 0,
-        sunder: pb.sunderTicks > 0,
         kit: pb.kit,
+        dr: pb.drTicks > 0,
+        wounded: pb.woundedTicks > 0,
+        slowed: pb.slowTicks > 0,
+        evading: pb.evadeTicks > 0,
+        stunned: pb.stunTicks > 0,
+        rooted: pb.rootTicks > 0,
+        combo: pb.combo,
+        cast: pb.cast,
       });
     }
     return out;
@@ -375,14 +419,20 @@ export class Interpolator {
       out.set(id, {
         id,
         kind: eb.kind,
+        ability: eb.ability,
+        shape: eb.shape,
         x: ea ? ea.x + (eb.x - ea.x) * w.f : eb.x,
         z: ea ? ea.z + (eb.z - ea.z) * w.f : eb.z,
+        vx: eb.vx,
+        vz: eb.vz,
         radius: eb.radius,
+        angle: eb.angle,
+        length: eb.length,
+        ttl: eb.ttl,
         delay: eb.delay,
         owner: eb.owner,
         cid: eb.cid,
         slot: eb.slot,
-        kit: eb.kit,
       });
     }
     return out;

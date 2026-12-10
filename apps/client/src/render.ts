@@ -1,203 +1,339 @@
 import * as THREE from 'three';
-import type { LootItem, MapData } from '@is/sim';
+import {
+  TICK_RATE,
+  abilityById,
+  basicById,
+  type AbilityDef,
+  type BasicDef,
+  type LootItem,
+  type MapData,
+} from '@is/sim';
 import type { EffectPose, Pose } from './predict';
-import { Flashes, Particles, Shockwaves, ringTexture, softTexture, wallTexture } from './vfx';
-import { CharacterLibrary, KIT_MODEL } from './characters';
+import {
+  Beams,
+  Flashes,
+  GroundFx,
+  Particles,
+  Shockwaves,
+  Strips,
+  crackTexture,
+  ringTexture,
+  runeTexture,
+  sectorGeometry,
+  silhouetteTexture,
+  softTexture,
+  textTexture,
+  wallTexture,
+} from './vfx';
+import { CharacterLibrary, KIT_MODEL, KIT_WEAPON, type WeaponKind } from './characters';
+
+type CastDef = AbilityDef | BasicDef;
 
 interface AnimState {
   mixer: THREE.AnimationMixer;
-  /** Filtered lower-body locomotion loops (legs/root), keyed by clip name. */
-  lower: Map<string, THREE.AnimationAction>;
-  /** Filtered upper-body locomotion loops (spine/arms/head), keyed by clip name. */
-  upper: Map<string, THREE.AnimationAction>;
-  /** Filtered upper-body one-shots (cast/basic/pickup), keyed by clip name. */
+  /** Every clip in the shared wuxia set, keyed by name. */
   oneShots: Map<string, THREE.AnimationAction>;
-  /** Full-body Death_A, kept out of the layer maps. */
+  /** Locomotion loops, backed by actions from `oneShots`. */
+  loops: Map<string, THREE.AnimationAction>;
   death: THREE.AnimationAction | null;
-  /** Filtered upper Hit_A, converted to an additive clip against filtered Idle. */
-  flinch: THREE.AnimationAction | null;
-  /** Flinch finished inside mixer.update; stop it once update returns, outside the mixer loop. */
-  flinchDone: boolean;
-  lowerClip: string;
-  lowerAction: THREE.AnimationAction | null;
-  upperClip: string;
-  upperAction: THREE.AnimationAction | null;
+  loopAction: THREE.AnimationAction | null;
+  /** True while a one-shot owns the pose and the loop is faded out. */
+  loopOut: boolean;
   oneShot: THREE.AnimationAction | null;
   dead: boolean;
   lastX: number;
   lastZ: number;
   lastT: number;
+  velX: number;
+  velZ: number;
+  moveClip: string;
+  moveAt: number;
+  animScale: number;
+  yaw: number;
+  lean: number;
+  /** Feet-on-ground offset applied to the model root. */
+  baseY: number;
+  castAbility: string;
+  castPhase: string;
+  castClip: string;
+  spinAngle: number;
 }
 
 interface PlayerVisual {
   group: THREE.Group;
   body?: THREE.Mesh;
   nose?: THREE.Mesh;
-  /** Instance slot in the shared health-bar meshes; -1 when unassigned. */
   barIndex: number;
-  /** World-space height of the health bar, derived from the model bounds. */
   barY: number;
   shield: THREE.Mesh;
-  dome: THREE.Mesh;
-  /** Instance slot in the shared blob-shadow mesh; -1 when unassigned. */
+  bell: THREE.Mesh;
+  bellRim: THREE.Mesh;
+  phantoms: THREE.Group;
+  whirl?: THREE.Group;
   shadowIndex: number;
   ring?: THREE.Mesh;
-  /** Additive status halo outside the kit ring: marks, burn stacks, sunder. */
-  statusRing?: THREE.Mesh;
+  statusRing: THREE.Mesh;
+  tRing: THREE.Mesh;
+  tRingMat: THREE.MeshBasicMaterial;
+  tSector: THREE.Mesh;
+  tSectorMat: THREE.MeshBasicMaterial;
+  tLine: THREE.Mesh;
+  tLineMat: THREE.MeshBasicMaterial;
+  barBg: THREE.Sprite;
+  barFill: THREE.Sprite;
+  barFillMat: THREE.SpriteMaterial;
   model?: THREE.Group;
   anim?: AnimState;
   fallback: boolean;
   kit: string;
+  shieldWas: number;
+  domeWas: boolean;
+  evadeWas: boolean;
+  castPhase: string;
+  lastCastAbility: string;
+  castFxAbility: string;
+  castFxAt: number;
+  sustainT: number;
+  combo: number;
+  statusText: THREE.Sprite;
+  statusTextMat: THREE.SpriteMaterial;
+  statusLabel: string;
+  flashFx: THREE.Sprite;
+  flashMat: THREE.SpriteMaterial;
+  flashUntil: number;
+  flashDur: number;
+  knockX: number;
+  knockZ: number;
+  knockAt: number;
+  drunkAura: THREE.Mesh;
 }
-
-const KIT_ACCENT: Record<string, number> = {
-  hoa_linh: 0xff7a3d,
-  hac_anh: 0xb07cff,
-  thiet_bich: 0xffd27a,
-};
-
-/** Per-ability VFX tint; keys are `${kit}:${slot}`. */
-const ABILITY_FX: Record<string, number> = {
-  'hoa_linh:0': 0xff7a3d,
-  'hoa_linh:1': 0xff4d3d,
-  'hoa_linh:3': 0xff2e1f,
-  'hac_anh:1': 0xb07cff,
-  'hac_anh:3': 0xd45cff,
-  'thiet_bich:2': 0xffd27a,
-};
-
-/** Ability tint when known, else the kit accent, else the neutral impact orange. */
-function effectColor(kit?: string, slot?: number): number {
-  if (kit !== undefined && slot !== undefined) {
-    const fx = ABILITY_FX[`${kit}:${slot}`];
-    if (fx !== undefined) return fx;
-  }
-  return (kit !== undefined ? KIT_ACCENT[kit] : undefined) ?? 0xffb057;
-}
-
-const ANIM_CLIPS = [
-  'Idle',
-  'Running_A',
-  'Running_Strafe_Left',
-  'Running_Strafe_Right',
-  'Walking_Backwards',
-  'Death_A',
-  'Hit_A',
-  'Spellcast_Raise',
-  'Spellcast_Shoot',
-  'Spellcast_Long',
-  '1H_Melee_Attack_Chop',
-  'Dualwield_Melee_Attack_Slice',
-  'PickUp',
-];
-
-/** Locomotion loops are split into a lower/upper track pair and played as two layers. */
-const LOOP_CLIPS: Record<string, true> = {
-  Idle: true,
-  Running_A: true,
-  Running_Strafe_Left: true,
-  Running_Strafe_Right: true,
-  Walking_Backwards: true,
-};
-
-/** These own the upper body only while they play; the lower locomotion loop keeps running. */
-const ONE_SHOT_CLIPS: Record<string, true> = {
-  Spellcast_Raise: true,
-  Spellcast_Shoot: true,
-  Spellcast_Long: true,
-  '1H_Melee_Attack_Chop': true,
-  Dualwield_Melee_Attack_Slice: true,
-  PickUp: true,
-};
-
-/** Lower-body bone names; every other bone is upper-body. */
-const LOWER_BONE = /root|hips|upperleg|lowerleg|foot|toes|kneeik|heelik|ik-foot|ik-toe|control-foot|control-heel|control-toe/i;
-
-/** Track names are `bone.property`, and GLTFLoader strips dots from bone names. */
-function isLowerTrack(trackName: string): boolean {
-  const dot = trackName.indexOf('.');
-  return LOWER_BONE.test(dot < 0 ? trackName : trackName.slice(0, dot));
-}
-
-/** Copy of the clip containing only the lower- or upper-body tracks. */
-function layerClip(clip: THREE.AnimationClip, lower: boolean): THREE.AnimationClip {
-  const tracks = clip.tracks.filter((track) => isLowerTrack(track.name) === lower);
-  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
-}
-
-/**
- * Upper Hit_A converted to a delta from upper Idle at frame 0. Returns null when the
- * additive conversion has no usable tracks, so the caller can skip the flinch entirely.
- */
-function additiveFlinchClip(
-  hit: THREE.AnimationClip,
-  idle: THREE.AnimationClip,
-): THREE.AnimationClip | null {
-  const delta = layerClip(hit, false);
-  const reference = layerClip(idle, false);
-  if (delta.tracks.length === 0 || reference.tracks.length === 0) return null;
-
-  const refs = new Set(
-    reference.tracks.map((track) => `${track.name}:${track.ValueTypeName}`),
-  );
-  if (delta.tracks.some((track) => !refs.has(`${track.name}:${track.ValueTypeName}`))) return null;
-
-  // makeClipAdditive mutates the target tracks, so feed it private copies.
-  const additive = new THREE.AnimationClip(
-    hit.name,
-    hit.duration,
-    delta.tracks.map((track) => track.clone()),
-  );
-  THREE.AnimationUtils.makeClipAdditive(additive, 0, reference);
-  return additive.tracks.length > 0 ? additive : null;
-}
-
-const BASIC_CLIP: Record<string, string> = {
-  hoa_linh: 'Spellcast_Shoot',
-  hac_anh: 'Dualwield_Melee_Attack_Slice',
-  thiet_bich: '1H_Melee_Attack_Chop',
-};
-
-const CAST_CLIP = ['Spellcast_Raise', 'Spellcast_Shoot', 'Spellcast_Long', 'Spellcast_Long'];
 
 interface EffectVisual {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
-  kind: 'projectile' | 'aoe';
-  /** Ability/kit tint for the mesh, trail and impact VFX. */
+  id: number;
+  root: THREE.Group;
+  ability: string;
+  kind: 'projectile' | 'burst' | 'field';
   color: number;
   x: number;
   z: number;
+  px: number;
+  pz: number;
+  vx: number;
+  vz: number;
   radius: number;
-  /** AoE explosion has already been played; never replay on removal. */
-  impacted: boolean;
-  /** Last observed effect delay in sim ticks. */
   delay: number;
+  initialDelay: number;
+  trail: number;
+  impacted: boolean;
+  late: boolean;
+  mesh: THREE.Object3D | null;
+  sprites: THREE.Sprite[] | null;
+  wings: THREE.Mesh[] | null;
 }
 
-/** One short-lived assassin crescent; remove + dispose its material when it expires. */
-interface SlashArc {
+interface Ghost {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  born: number;
+  life: number;
+}
+
+interface Coil {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
   born: number;
-  base: number;
-  scale0: number;
-  scale1: number;
+  life: number;
+  y: number;
+}
+
+interface Floater {
+  sprite: THREE.Sprite;
+  born: number;
+  life: number;
+  vy: number;
+}
+
+interface Flutter {
+  sprite: THREE.Sprite;
+  born: number;
+  life: number;
+  ox: number;
+  oy: number;
+  oz: number;
+  phase: number;
+}
+
+interface Travel {
+  group: THREE.Group;
+  kind: 'blade' | 'snake';
+  ox: number;
+  oz: number;
+  dx: number;
+  dz: number;
+  distance: number;
+  born: number;
+  life: number;
+  px: number;
+  pz: number;
   spin: number;
 }
 
-const TRACER_COUNT = 16;
-const TRACER_MS = 140;
-const TRACER_DEFAULT = 0xffd27a;
-/** Assassin slash arcs: a single fading draw call each. */
-const SLASH_MS = 180;
+const KIT_ACCENT: Record<string, number> = {
+  thai_hu_kiem_tong: 0x3aa8ff,
+  ham_son_chuy_mon: 0xf2b632,
+  xich_diem_long_bang: 0xff6a1f,
+  tay_khong: 0xc9a227,
+};
+
+/** Full-body locomotion loops from the wuxia animation set. */
+const LOOP_CLIPS: Record<string, true> = {
+  Idle_Loop: true,
+  Jog_Fwd_Loop: true,
+  Sprint_Loop: true,
+  Walk_Loop: true,
+};
+const IDLE_CLIP = 'Idle_Loop';
+const DEATH_CLIP = 'Death01';
+const HIT_CLIP = 'Hit_Chest';
+const HIT_HEAVY_CLIP = 'Hit_Knockback';
+/** Nominal ground speed each locomotion loop was authored for (m/s). */
+const LOOP_SPEED: Record<string, number> = {
+  Jog_Fwd_Loop: 3.5,
+  Sprint_Loop: 6,
+  Walk_Loop: 1.4,
+};
+const CHAR_HEIGHT = 1.75;
+const CROSS = 0.1;
+const BASE_FOV = 50;
+const CAM_HEIGHT = 25.5;
+const CAM_BACK = 17;
+/** Longest skill reach that must stay on screen; portrait cameras pull back to fit it. */
+const FIT_RANGE = 14;
+const TAN_HALF_FOV = Math.tan((BASE_FOV * Math.PI) / 360);
+const FOV_KICK = 5;
+const FOV_KICK_TIME = 0.35;
 
 const BAR_CAPACITY = 128;
 const LOOT_CAPACITY = 64;
-/** PointsMaterial sizes are not world-sized for a 50° perspective camera; match the old sprite scale. */
 const GLOW_SIZE_SCALE = 1 / Math.tan((50 * Math.PI) / 360);
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const WHITE_COLOR = new THREE.Color(0xffffff);
+
+function shared<T extends THREE.BufferGeometry | THREE.Material>(value: T): T {
+  value.userData.shared = true;
+  return value;
+}
+
+const GEO = {
+  sphere: shared(new THREE.SphereGeometry(0.35, 10, 8)),
+  ring: shared(new THREE.RingGeometry(0.9, 1, 56)),
+  plane: shared(new THREE.PlaneGeometry(2, 2)),
+  disc: shared(new THREE.CircleGeometry(1, 40)),
+  crescent: shared(new THREE.RingGeometry(0.55, 1, 28, 1, Math.PI / 2 - 0.95, 1.9)),
+  torus: shared(new THREE.TorusGeometry(1, 0.045, 6, 48)),
+  blade: shared(new THREE.BoxGeometry(0.07, 0.95, 0.16)),
+  guard: shared(new THREE.BoxGeometry(0.3, 0.05, 0.09)),
+  grip: shared(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 8)),
+  hammerHead: shared(new THREE.BoxGeometry(0.42, 0.34, 0.34)),
+  hammerGrip: shared(new THREE.CylinderGeometry(0.045, 0.045, 0.92, 8)),
+  gauntlet: shared(new THREE.BoxGeometry(0.18, 0.2, 0.26)),
+  cone: shared(new THREE.ConeGeometry(0.5, 1, 6)),
+  wing: shared(new THREE.PlaneGeometry(0.9, 0.42)),
+};
+
+const W_SWORD = shared(new THREE.MeshBasicMaterial({ color: 0xdff4ff }));
+const W_SWORD_GLOW = shared(
+  new THREE.MeshBasicMaterial({
+    color: 0x3aa8ff,
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
+);
+const W_GOLD = shared(new THREE.MeshBasicMaterial({ color: 0xf2b632 }));
+const W_GOLD_GLOW = shared(
+  new THREE.MeshBasicMaterial({
+    color: 0xffd27a,
+    transparent: true,
+    opacity: 0.35,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
+);
+const W_GRIP = shared(new THREE.MeshLambertMaterial({ color: 0x2a1a12 }));
+const W_GAUNTLET = shared(new THREE.MeshBasicMaterial({ color: 0xff6a1f }));
+const W_GAUNTLET_GLOW = shared(
+  new THREE.MeshBasicMaterial({
+    color: 0xff9a3d,
+    transparent: true,
+    opacity: 0.7,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
+);
+const PHANTOM_MAT = shared(
+  new THREE.MeshBasicMaterial({
+    color: 0x9fdcff,
+    transparent: true,
+    opacity: 0.6,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
+);
+
+function markShared(group: THREE.Group): THREE.Group {
+  group.traverse((o) => {
+    o.userData.shared = true;
+  });
+  return group;
+}
+
+function buildSwordProp(): THREE.Group {
+  const g = new THREE.Group();
+  const blade = new THREE.Mesh(GEO.blade, W_SWORD);
+  blade.position.y = 0.64;
+  const glow = new THREE.Mesh(GEO.blade, W_SWORD_GLOW);
+  glow.position.y = 0.64;
+  glow.scale.set(1.8, 1.04, 1.9);
+  const guard = new THREE.Mesh(GEO.guard, W_GOLD);
+  guard.position.y = 0.14;
+  const grip = new THREE.Mesh(GEO.grip, W_GRIP);
+  grip.position.y = 0.02;
+  g.add(blade, glow, guard, grip);
+  return markShared(g);
+}
+
+function buildHammerProp(): THREE.Group {
+  const g = new THREE.Group();
+  const grip = new THREE.Mesh(GEO.hammerGrip, W_GRIP);
+  grip.position.y = 0.44;
+  const head = new THREE.Mesh(GEO.hammerHead, W_GOLD);
+  head.position.y = 0.98;
+  const glow = new THREE.Mesh(GEO.hammerHead, W_GOLD_GLOW);
+  glow.position.y = 0.98;
+  glow.scale.setScalar(1.4);
+  g.add(grip, head, glow);
+  return markShared(g);
+}
+
+function buildGauntletProp(): THREE.Group {
+  const g = new THREE.Group();
+  const shell = new THREE.Mesh(GEO.gauntlet, W_GAUNTLET);
+  shell.position.y = 0.2;
+  shell.scale.set(1.2, 1.4, 1.2);
+  const glow = new THREE.Mesh(GEO.sphere, W_GAUNTLET_GLOW);
+  glow.position.y = 0.22;
+  glow.scale.setScalar(1.5);
+  g.add(shell, glow);
+  return markShared(g);
+}
+
+function phaseTicks(def: CastDef, phase: 'windup' | 'active' | 'recovery'): number {
+  const seconds = def.timeline[phase];
+  return Math.max(1, Math.ceil(seconds * TICK_RATE));
+}
 
 export class World {
   readonly renderer: THREE.WebGLRenderer;
@@ -210,14 +346,22 @@ export class World {
   private target = new THREE.Vector3();
   private localId = '';
 
-  private projGeo = new THREE.SphereGeometry(0.35, 10, 8);
-  private ringGeo = new THREE.RingGeometry(0.9, 1, 40);
   private aimLine: THREE.Line;
   private aimRing: THREE.Mesh;
   private rangeRing: THREE.Mesh;
   private lockRing: THREE.Mesh;
-  private skillRangeRing: THREE.Mesh;
-  private skillTargetRing: THREE.Mesh;
+
+  private pvRange: THREE.Mesh;
+  private pvRangeMat: THREE.MeshBasicMaterial;
+  private pvRing: THREE.Mesh;
+  private pvRingMat: THREE.MeshBasicMaterial;
+  private pvDisc: THREE.Mesh;
+  private pvDiscMat: THREE.MeshBasicMaterial;
+  private pvSector: THREE.Mesh;
+  private pvSectorMat: THREE.MeshBasicMaterial;
+  private pvSectorAngle = -1;
+  private pvLine: THREE.Mesh;
+  private pvLineMat: THREE.MeshBasicMaterial;
 
   private unitBox = new THREE.BoxGeometry(1, 1, 1);
   private barBg!: THREE.InstancedMesh;
@@ -229,20 +373,8 @@ export class World {
   private shadowFree: number[] = [];
   private shadowQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
 
-  private tracerMesh!: THREE.LineSegments;
-  private tracerPos!: Float32Array;
-  private tracerCol!: Float32Array;
-  /** Per-slot base RGB, so each tracer fades from its own color. */
-  private tracerBase = new Float32Array(TRACER_COUNT * 3);
-  private tracerBorn = new Float64Array(TRACER_COUNT).fill(-Infinity);
-  private tracerActive = new Uint8Array(TRACER_COUNT);
-  private tracerNext = 0;
-
-  /** Crescent segment in the XY plane, centered upward; one draw call per slash. */
-  private slashGeo = new THREE.RingGeometry(0.58, 1, 24, 1, Math.PI / 2 - 0.9, 1.8);
-  private slashes: SlashArc[] = [];
-
   private zoneRing: THREE.Mesh;
+  private zoneWall: THREE.Mesh;
   private mapRoot: THREE.Group | null = null;
 
   private kitMesh!: THREE.InstancedMesh;
@@ -270,6 +402,14 @@ export class World {
     to: number;
     base: number;
   }[] = [];
+
+  private ghosts: Ghost[] = [];
+  private coils: Coil[] = [];
+  private floaters: Floater[] = [];
+  private flutters: Flutter[] = [];
+  private travels: Travel[] = [];
+  private timers: { at: number; run: () => void }[] = [];
+
   private scratch = new THREE.Vector3();
   private tmpMat = new THREE.Matrix4();
   private tmpQuat = new THREE.Quaternion();
@@ -281,25 +421,44 @@ export class World {
   private dust: Particles;
   private waves: Shockwaves;
   private glows: Flashes;
+  private groundRings: GroundFx;
+  private groundRunes: GroundFx;
+  private groundCracks: GroundFx;
+  private strips: Strips;
+  private beams: Beams;
   private softTex: THREE.Texture;
   private ringTex: THREE.Texture;
-  private zoneWall: THREE.Mesh;
-  private discGeo = new THREE.PlaneGeometry(2, 2);
+  private runeTex: THREE.Texture;
+  private crackTex: THREE.Texture;
+  private neTex: THREE.Texture | null = null;
+  private silhouetteTex: THREE.Texture;
+  private statusTextures = new Map<string, THREE.Texture>();
+  private hitStopUntil = 0;
+
   private trauma = 0;
   private camScale = 1;
+  private renderScale = Math.min(devicePixelRatio, 1);
+  private fpsAcc = 0;
+  private fpsFrames = 0;
   private chars = new CharacterLibrary();
+  private hitboxDebug = false;
+  private fovKick = 0;
+  private sectors = new Map<number, THREE.BufferGeometry>();
+  private defs = new Map<string, CastDef | null>();
+  private colors = new Map<string, number>();
+  private twinSeq = new Map<string, number>();
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1));
     this.renderer.setSize(innerWidth, innerHeight);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0f14);
     this.scene.fog = new THREE.Fog(0x0b0f14, 55, 95);
 
-    this.camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 600);
-    this.camera.position.set(0, 42, 26);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, innerWidth / innerHeight, 0.5, 600);
+    this.camera.position.set(0, CAM_HEIGHT, CAM_BACK);
 
     this.scene.add(new THREE.HemisphereLight(0xcfe4ff, 0x0a1018, 1.1));
     this.scene.add(new THREE.AmbientLight(0x93a6bb, 0.55));
@@ -307,17 +466,27 @@ export class World {
     dir.position.set(40, 90, 30);
     this.scene.add(dir);
 
-    const camParam = import.meta.env.DEV ? Number(new URLSearchParams(location.search).get('cam')) : NaN;
+    const camParam = import.meta.env.DEV
+      ? Number(new URLSearchParams(location.search).get('cam'))
+      : NaN;
     this.camScale = Number.isFinite(camParam) && camParam >= 0.3 && camParam <= 2 ? camParam : 1;
 
     this.softTex = softTexture();
     this.ringTex = ringTexture();
-    this.fx = new Particles(520, this.softTex, THREE.AdditiveBlending);
-    this.dust = new Particles(200, this.softTex, THREE.NormalBlending);
+    this.runeTex = runeTexture();
+    this.crackTex = crackTexture();
+    this.silhouetteTex = silhouetteTexture();
+    this.fx = new Particles(640, this.softTex, THREE.AdditiveBlending);
+    this.dust = new Particles(260, this.softTex, THREE.NormalBlending);
     this.scene.add(this.fx.object);
     this.scene.add(this.dust.object);
     this.waves = new Shockwaves(this.scene, this.ringTex);
     this.glows = new Flashes(this.scene, this.softTex);
+    this.groundRings = new GroundFx(this.scene, this.ringTex, 96);
+    this.groundRunes = new GroundFx(this.scene, this.runeTex, 32);
+    this.groundCracks = new GroundFx(this.scene, this.crackTex, 40);
+    this.strips = new Strips(this.scene, 512);
+    this.beams = new Beams(this.scene, 24);
     this.chars.loadAll();
 
     window.addEventListener('resize', () => {
@@ -350,7 +519,7 @@ export class World {
     this.scene.add(this.aimRing);
 
     this.rangeRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1, 96),
+      new THREE.RingGeometry(0.985, 1, 96),
       new THREE.MeshBasicMaterial({
         color: 0xffc45a,
         transparent: true,
@@ -379,35 +548,23 @@ export class World {
     this.lockRing.visible = false;
     this.scene.add(this.lockRing);
 
-    this.skillRangeRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1, 96),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.4,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.skillRangeRing.rotation.x = -Math.PI / 2;
-    this.skillRangeRing.position.y = 0.085;
-    this.skillRangeRing.visible = false;
-    this.scene.add(this.skillRangeRing);
-
-    this.skillTargetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.82, 1, 64),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.75,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.skillTargetRing.rotation.x = -Math.PI / 2;
-    this.skillTargetRing.position.y = 0.085;
-    this.skillTargetRing.visible = false;
-    this.scene.add(this.skillTargetRing);
+    this.pvRangeMat = this.previewMaterial(0x5aa9ff, 0.16);
+    this.pvRange = this.groundMesh(GEO.ring, this.pvRangeMat, 0.082);
+    this.pvRingMat = this.previewMaterial(0xffffff, 0.6);
+    this.pvRing = this.groundMesh(GEO.ring, this.pvRingMat, 0.09);
+    this.pvDiscMat = this.previewMaterial(0xffffff, 0.14);
+    this.pvDisc = this.groundMesh(GEO.disc, this.pvDiscMat, 0.085);
+    this.pvSectorMat = this.previewMaterial(0xffffff, 0.28);
+    this.pvSector = new THREE.Mesh(this.sector(90), this.pvSectorMat);
+    this.pvSector.position.y = 0.085;
+    this.pvSector.visible = false;
+    this.scene.add(this.pvSector);
+    this.pvLineMat = this.previewMaterial(0xffffff, 0.3);
+    this.pvLine = new THREE.Mesh(GEO.plane, this.pvLineMat);
+    this.pvLine.rotation.x = -Math.PI / 2;
+    this.pvLine.position.y = 0.085;
+    this.pvLine.visible = false;
+    this.scene.add(this.pvLine);
 
     this.barBg = new THREE.InstancedMesh(
       this.unitBox,
@@ -451,27 +608,6 @@ export class World {
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.shadowMesh);
 
-    this.tracerPos = new Float32Array(TRACER_COUNT * 6);
-    this.tracerCol = new Float32Array(TRACER_COUNT * 6);
-    const tracerGeo = new THREE.BufferGeometry();
-    const tracerPosAttr = new THREE.BufferAttribute(this.tracerPos, 3);
-    const tracerColAttr = new THREE.BufferAttribute(this.tracerCol, 3);
-    tracerPosAttr.setUsage(THREE.DynamicDrawUsage);
-    tracerColAttr.setUsage(THREE.DynamicDrawUsage);
-    tracerGeo.setAttribute('position', tracerPosAttr);
-    tracerGeo.setAttribute('color', tracerColAttr);
-    this.tracerMesh = new THREE.LineSegments(
-      tracerGeo,
-      new THREE.LineBasicMaterial({
-        vertexColors: true,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.tracerMesh.frustumCulled = false;
-    this.scene.add(this.tracerMesh);
-
     this.buildLootObjects(LOOT_CAPACITY);
 
     this.zoneRing = new THREE.Mesh(
@@ -497,12 +633,36 @@ export class World {
         opacity: 0.5,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        side: THREE.BackSide,
       }),
     );
     this.zoneWall.visible = false;
     this.zoneWall.position.y = 3.5;
     this.scene.add(this.zoneWall);
+  }
+
+  private previewMaterial(color: number, opacity: number): THREE.MeshBasicMaterial {
+    return new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+  }
+
+  private groundMesh(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    y: number,
+  ): THREE.Mesh {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = y;
+    mesh.visible = false;
+    this.scene.add(mesh);
+    return mesh;
   }
 
   setZone(radius: number): void {
@@ -522,7 +682,6 @@ export class World {
     this.paintLoot(performance.now() / 1000);
   }
 
-  /** Reconciles one loot-pool kind against the authoritative list. */
   private syncLoot(kind: 'kit' | 'heal', items: LootItem[]): void {
     const list = kind === 'kit' ? this.kitLoot : this.healLoot;
     const slots = kind === 'kit' ? this.kitSlot : this.healSlot;
@@ -716,91 +875,13 @@ export class World {
     (glow.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
   }
 
-  private flash(
-    x: number,
-    z: number,
-    color: number,
-    from: number,
-    to: number,
-    ms: number,
-    base: number,
-  ): void {
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: base,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(this.ringGeo, mat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(x, 0.1, z);
-    mesh.scale.setScalar(from);
-    this.scene.add(mesh);
-
-    const now = performance.now();
-    this.flashes.push({ mesh, mat, start: now, until: now + ms, ms, from, to, base });
-  }
-
-  swing(x: number, z: number): void {
-    this.flash(x, z, 0xffffff, 2.4, 2.4, 140, 0.45);
-    this.dust.burst(x, 0.4, z, {
-      count: 4,
-      color: 0x9aa7b5,
-      speed: 1.6,
-      life: 0.35,
-      size: 0.6,
-      gravity: 1,
-      up: 0.2,
-    });
-  }
-
-  hit(x: number, z: number): void {
-    this.flash(x, z, 0xff9a4a, 0.5, 1.9, 180, 0.7);
-    this.fx.burst(x, 0.9, z, {
-      count: 10,
-      color: 0xffb057,
-      speed: 5.5,
-      life: 0.32,
-      size: 0.42,
-      gravity: 10,
-      up: 1.6,
-    });
-    this.dust.burst(x, 0.5, z, {
-      count: 5,
-      color: 0x7a8796,
-      speed: 2.2,
-      life: 0.5,
-      size: 0.8,
-      gravity: 1.5,
-      up: 0.3,
-    });
-    this.waves.spawn(x, z, 0xffb057, 0.4, 2.6, 0.32, 0.55);
-    this.shakeAt(x, z, 0.16);
-    this.hitAnimAt(x, z);
-  }
-
-  cast(slot: number, x: number, z: number): void {
-    const colors = [0xffa64d, 0xffd27a, 0x9fd8ff, 0xff6b4d];
-    const color = colors[slot] ?? 0xffa64d;
-    this.fx.burst(x, 1.0, z, {
-      count: 9,
-      color,
-      speed: 3.2,
-      life: 0.28,
-      size: 0.4,
-      gravity: 2,
-      up: 1.2,
-    });
-    this.glows.spawn(x, 1.15, z, color, 2.4, 0.22, 0.65);
-    this.trauma = Math.min(1, this.trauma + (slot === 3 ? 0.22 : 0.05));
-
-    const v = this.meshes.get(this.localId);
-    if (v?.anim) this.playOneShot(v, CAST_CLIP[slot] ?? 'Spellcast_Shoot');
-  }
-
   shake(amount: number): void {
     this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  /** Display-only freeze: simulation keeps stepping, visuals almost stop. */
+  hitStop(ms: number): void {
+    this.hitStopUntil = Math.max(this.hitStopUntil, performance.now() + ms);
   }
 
   private shakeAt(x: number, z: number, amount: number): void {
@@ -817,62 +898,17 @@ export class World {
     };
   }
 
-  reset(): void {
-    for (const [, v] of this.meshes) this.disposeVisual(v);
-    this.meshes.clear();
-    this.lastSeen.clear();
-    this.barNext = 0;
-    this.barFree.length = 0;
-    this.shadowNext = 0;
-    this.shadowFree.length = 0;
-
-    for (const [, v] of this.effects) {
-      this.scene.remove(v.mesh);
-      v.mat.dispose();
+  setHitboxDebug(on: boolean): void {
+    this.hitboxDebug = on;
+    if (on) return;
+    for (const v of this.meshes.values()) {
+      v.tRing.visible = false;
+      v.tSector.visible = false;
+      v.tLine.visible = false;
     }
-    this.effects.clear();
-
-    this.setLoot([]);
-
-    for (const f of this.flashes) {
-      this.scene.remove(f.mesh);
-      f.mat.dispose();
-    }
-    this.flashes = [];
-
-    this.fx.reset();
-    this.dust.reset();
-    this.waves.reset();
-    this.glows.reset();
-    this.zoneWall.visible = false;
-    this.rangeRing.visible = false;
-    this.lockRing.visible = false;
-    this.skillRangeRing.visible = false;
-    this.skillTargetRing.visible = false;
-    this.tracerNext = 0;
-    this.tracerBorn.fill(-Infinity);
-    this.tracerActive.fill(0);
-    this.tracerBase.fill(0);
-    this.tracerCol.fill(0);
-    (this.tracerMesh.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
-
-    for (const s of this.slashes) {
-      this.scene.remove(s.mesh);
-      s.mat.dispose();
-    }
-    this.slashes = [];
-    this.trauma = 0;
-
-    this.target.set(0, 0, 0);
   }
 
-  setAim(
-    fromX: number,
-    fromZ: number,
-    toX: number,
-    toZ: number,
-    visible: boolean,
-  ): void {
+  setAim(fromX: number, fromZ: number, toX: number, toZ: number, visible: boolean): void {
     this.aimLine.visible = visible;
     this.aimRing.visible = visible;
     if (!visible) return;
@@ -884,7 +920,6 @@ export class World {
     this.aimRing.position.set(toX, 0.07, toZ);
   }
 
-  /** Gold ring at the local player's feet while the basic attack is held. */
   setAttackRange(x: number, z: number, radius: number, on: boolean): void {
     this.rangeRing.visible = on;
     if (!on) return;
@@ -892,82 +927,776 @@ export class World {
     this.rangeRing.scale.setScalar(Math.max(0.05, radius));
   }
 
-  /** Thin red ring under the Tab-locked basic-attack target. */
   setLock(x: number, z: number, on: boolean): void {
     this.lockRing.visible = on;
     if (!on) return;
     this.lockRing.position.set(x, 0.09, z);
   }
 
-  /** Hold-to-aim preview: ability range ring at the caster plus target/AoE ring. */
-  setSkillPreview(
-    x: number,
-    z: number,
+  private sector(angle: number): THREE.BufferGeometry {
+    const key = Math.round(angle);
+    let geo = this.sectors.get(key);
+    if (!geo) {
+      geo = sectorGeometry(key);
+      geo.userData.shared = true;
+      this.sectors.set(key, geo);
+    }
+    return geo;
+  }
+
+  /** Hold-to-aim shape preview straight from the ability's first hit. */
+  setCastPreview(
+    ability: AbilityDef | null,
+    ox: number,
+    oz: number,
     tx: number,
     tz: number,
-    range: number,
-    radius: number,
-    color: number,
-    on: boolean,
+    dx: number,
+    dz: number,
   ): void {
-    const showRange = on && range > 0;
-    const showTarget = on && radius > 0;
-    this.skillRangeRing.visible = showRange;
-    this.skillTargetRing.visible = showTarget;
-    if (!on) return;
+    this.pvRange.visible = false;
+    this.pvRing.visible = false;
+    this.pvDisc.visible = false;
+    this.pvSector.visible = false;
+    this.pvLine.visible = false;
+    if (!ability) return;
 
-    (this.skillRangeRing.material as THREE.MeshBasicMaterial).color.setHex(color);
-    (this.skillTargetRing.material as THREE.MeshBasicMaterial).color.setHex(color);
-    if (showRange) {
-      this.skillRangeRing.position.set(x, 0.085, z);
-      this.skillRangeRing.scale.setScalar(range);
+    const hit = ability.hits[0];
+    const color = new THREE.Color(ability.color).getHex();
+    this.pvRangeMat.color.setHex(color);
+    this.pvRingMat.color.setHex(color);
+    this.pvDiscMat.color.setHex(color);
+    this.pvSectorMat.color.setHex(color);
+    this.pvLineMat.color.setHex(color);
+
+    if (ability.range > 0) {
+      this.pvRange.visible = true;
+      this.pvRange.position.set(ox, 0.082, oz);
+      this.pvRange.scale.setScalar(ability.range);
     }
-    if (showTarget) {
-      this.skillTargetRing.position.set(tx, 0.085, tz);
-      this.skillTargetRing.scale.setScalar(radius);
+
+    switch (ability.cast) {
+      case 'self':
+        this.showPreviewCircle(ox, oz, hit?.radius ?? 1.2);
+        return;
+      case 'point':
+      case 'target':
+        this.showPreviewCircle(tx, tz, hit?.radius ?? 1);
+        return;
+      case 'direction': {
+        const len = Math.hypot(dx, dz) || 1;
+        const ux = dx / len;
+        const uz = dz / len;
+        const yaw = Math.atan2(ux, uz);
+        if (hit?.shape === 'cone') {
+          this.showPreviewSector(ox, oz, yaw, hit.radius ?? 2, hit.angle ?? 90);
+        } else if (hit?.shape === 'line') {
+          this.showPreviewLine(ox, oz, yaw, hit.length ?? ability.range, hit.width ?? 1);
+        } else if (hit?.shape === 'projectile') {
+          this.showPreviewLine(ox, oz, yaw, hit.range ?? ability.range, hit.width ?? 1);
+        } else {
+          this.showPreviewCircle(ox, oz, hit?.radius ?? 1.2);
+        }
+        return;
+      }
     }
   }
 
-  /** Basic-attack tracer; pooled additive segments that fade over ~140ms from the given color. */
-  tracer(x1: number, z1: number, x2: number, z2: number, color = TRACER_DEFAULT): void {
-    const i = this.tracerNext;
-    this.tracerNext = (i + 1) % TRACER_COUNT;
-    const o = i * 6;
-    this.tracerPos[o] = x1;
-    this.tracerPos[o + 1] = 1.05;
-    this.tracerPos[o + 2] = z1;
-    this.tracerPos[o + 3] = x2;
-    this.tracerPos[o + 4] = 1.05;
-    this.tracerPos[o + 5] = z2;
-    this.tmpColor.setHex(color);
-    const b = i * 3;
-    this.tracerBase[b] = this.tmpColor.r;
-    this.tracerBase[b + 1] = this.tmpColor.g;
-    this.tracerBase[b + 2] = this.tmpColor.b;
-    const a = 0.9;
-    const r = this.tmpColor.r * a;
-    const g = this.tmpColor.g * a;
-    const bl = this.tmpColor.b * a;
-    this.tracerCol[o] = r;
-    this.tracerCol[o + 1] = g;
-    this.tracerCol[o + 2] = bl;
-    this.tracerCol[o + 3] = r;
-    this.tracerCol[o + 4] = g;
-    this.tracerCol[o + 5] = bl;
-    (this.tracerMesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    (this.tracerMesh.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
-    this.tracerBorn[i] = performance.now();
-    this.tracerActive[i] = 1;
+  private showPreviewCircle(x: number, z: number, radius: number): void {
+    this.pvRing.visible = true;
+    this.pvRing.position.set(x, 0.09, z);
+    this.pvRing.scale.setScalar(Math.max(0.05, radius));
+    this.pvDisc.visible = true;
+    this.pvDisc.position.set(x, 0.085, z);
+    this.pvDisc.scale.setScalar(Math.max(0.05, radius));
   }
 
-  /** Spawn one fading assassin crescent oriented along `facing`. */
-  private slashAt(
+  private showPreviewSector(x: number, z: number, yaw: number, radius: number, angle: number): void {
+    this.pvSector.visible = true;
+    if (this.pvSectorAngle !== Math.round(angle)) {
+      this.pvSectorAngle = Math.round(angle);
+      this.pvSector.geometry = this.sector(angle);
+    }
+    this.pvSector.position.set(x, 0.085, z);
+    this.pvSector.rotation.y = yaw;
+    this.pvSector.scale.set(radius, 1, radius);
+  }
+
+  private showPreviewLine(x: number, z: number, yaw: number, length: number, width: number): void {
+    this.pvLine.visible = true;
+    this.pvLine.rotation.set(Math.PI / 2, 0, -yaw);
+    this.pvLine.position.set(
+      x + Math.sin(yaw) * (length / 2),
+      0.085,
+      z + Math.cos(yaw) * (length / 2),
+    );
+    this.pvLine.scale.set(width / 2, Math.max(0.05, length) / 2, 1);
+  }
+
+  private defOf(ability: string): CastDef | null {
+    let def = this.defs.get(ability);
+    if (def === undefined) {
+      def = abilityById(ability) ?? basicById(ability) ?? null;
+      this.defs.set(ability, def);
+    }
+    return def;
+  }
+
+  private statusTexture(text: string, color: string): THREE.Texture {
+    const key = `${text}:${color}`;
+    let tex = this.statusTextures.get(key);
+    if (!tex) {
+      tex = textTexture(text, color, 54);
+      this.statusTextures.set(key, tex);
+    }
+    return tex;
+  }
+
+  private colorOf(ability: string): number {
+    let color = this.colors.get(ability);
+    if (color === undefined) {
+      const def = this.defOf(ability);
+      color = def ? new THREE.Color(def.color).getHex() : 0xffb057;
+      this.colors.set(ability, color);
+    }
+    return color;
+  }
+
+  private actorAt(x: number, z: number): PlayerVisual | null {
+    const me = this.meshes.get(this.localId);
+    if (me && me.group.visible && Math.hypot(me.group.position.x - x, me.group.position.z - z) < 4) {
+      return me;
+    }
+    return this.visualAt(x, z, 2.5);
+  }
+
+  private visualAt(x: number, z: number, radius: number): PlayerVisual | null {
+    let best: PlayerVisual | null = null;
+    let bd = radius;
+    for (const v of this.meshes.values()) {
+      if (!v.group.visible) continue;
+      const d = Math.hypot(v.group.position.x - x, v.group.position.z - z);
+      if (d <= bd) {
+        bd = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  private later(delay: number, run: () => void): void {
+    this.timers.push({ at: performance.now() / 1000 + delay, run });
+  }
+
+  castAt(ability: string, x: number, z: number, yaw: number): void {
+    const v = this.actorAt(x, z);
+    if (v) this.beginCast(v, ability, x, z, yaw, performance.now(), true);
+    else this.castWindupFx(ability, x, z, yaw);
+  }
+
+  basicAt(ability: string, x: number, z: number, yaw: number, combo: number): void {
+    const v = this.actorAt(x, z);
+    const def = this.defOf(ability);
+    if (v) {
+      const steps = def?.anim.steps;
+      const step =
+        steps && steps.length > 0 ? ((combo % steps.length) + steps.length) % steps.length : 0;
+      const clip = steps?.[step] ?? def?.anim.windup;
+      if (clip) this.playOneShot(v, clip);
+      v.castFxAbility = ability;
+      v.castFxAt = performance.now();
+      v.combo = combo;
+    }
+    this.basicFx(ability, x, z, yaw, combo);
+  }
+
+  hitAt(
     x: number,
     z: number,
-    facing: number,
+    ability: string | null,
+    evaded: boolean,
+    srcX?: number,
+    srcZ?: number,
+    heavy = false,
+  ): void {
+    if (evaded) {
+      this.waves.spawn(x, z, 0xdfefff, 0.35, 1.6, 0.3, 0.6);
+      this.fx.burst(x, 1.0, z, {
+        count: 8,
+        color: 0xbfe8ff,
+        speed: 4.5,
+        life: 0.28,
+        size: 0.32,
+        gravity: 2,
+        up: 0.6,
+      });
+      this.glows.spawn(x, 1.05, z, 0xffffff, 1.8, 0.16, 0.55);
+      this.hitAnimAt(x, z);
+      return;
+    }
+
+    const ms = heavy ? 120 : 80;
+    const target = this.visualAt(x, z, 2.6);
+    if (target) {
+      target.flashUntil = performance.now() + ms;
+      target.flashDur = ms;
+      if (srcX !== undefined && srcZ !== undefined) {
+        let dx = x - srcX;
+        let dz = z - srcZ;
+        const len = Math.hypot(dx, dz);
+        if (len > 1e-4) {
+          dx /= len;
+          dz /= len;
+        } else {
+          dx = 0;
+          dz = 1;
+        }
+        const push = heavy ? 0.85 : 0.38;
+        target.knockX = dx * push;
+        target.knockZ = dz * push;
+        target.knockAt = performance.now();
+      }
+    }
+    // Only hits the local camera is close to should freeze the display; a
+    // fight on the far side of the arena must not stall local controls.
+    if (Math.hypot(x - this.target.x, z - this.target.z) < 24) {
+      this.hitStop(heavy ? 80 : 50);
+    }
+    if (heavy) this.shakeAt(x, z, 0.24);
+    this.hitFx(ability ?? '', x, z, heavy);
+    this.hitAnimAt(x, z, heavy);
+  }
+
+  /** Real dodge feedback: the only place the NÉ text comes from. */
+  evadeFx(x: number, z: number): void {
+    this.spawnFloater(x, z, 2.7, 'NÉ');
+    this.waves.spawn(x, z, 0xbfe8ff, 0.32, 1.35, 0.26, 0.55);
+    this.glows.spawn(x, 1.05, z, 0xffffff, 1.6, 0.14, 0.5);
+    this.fx.burst(x, 1.0, z, {
+      count: 8,
+      color: 0xbfe8ff,
+      speed: 4.2,
+      life: 0.26,
+      size: 0.3,
+      gravity: 2,
+      up: 0.6,
+    });
+    for (const side of [-1, 1]) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: side < 0 ? 0xffd27a : 0xff8a3d,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false,
+        side: THREE.DoubleSide,
+      });
+      const wing = new THREE.Mesh(GEO.wing, mat);
+      wing.position.set(x + side * 0.42, 1.15, z);
+      wing.rotation.set(0.35, side * 0.5, side * 0.75);
+      wing.scale.set(0.7, 0.7, 0.7);
+      this.scene.add(wing);
+      this.flashes.push({
+        mesh: wing,
+        mat,
+        start: performance.now(),
+        until: performance.now() + 280,
+        ms: 280,
+        from: 0.7,
+        to: 1.45,
+        base: 0.8,
+      });
+    }
+    this.spawnButterflies(x, z, 2);
+  }
+
+  remoteAction(ownerId: string, ability: string, kind: 'basic' | 'cast', step?: number): void {
+    const v = this.meshes.get(ownerId);
+    if (!v) return;
+    const x = v.group.position.x;
+    const z = v.group.position.z;
+    const yaw = v.group.rotation.y;
+    if (kind === 'basic') this.basicAt(ability, x, z, yaw, step ?? v.combo);
+    else this.castAt(ability, x, z, yaw);
+  }
+
+  private beginCast(
+    v: PlayerVisual,
+    ability: string,
+    x: number,
+    z: number,
+    yaw: number,
+    now: number,
+    withFx: boolean,
+  ): void {
+    v.lastCastAbility = ability;
+    const def = this.defOf(ability);
+    if (def?.anim.windup) this.playOneShot(v, def.anim.windup);
+    if (!withFx) return;
+    if (v.castFxAbility === ability && now - v.castFxAt < 450) return;
+    v.castFxAbility = ability;
+    v.castFxAt = now;
+    this.castWindupFx(ability, x, z, yaw);
+  }
+
+  private castWindupFx(ability: string, x: number, z: number, yaw: number): void {
+    const color = this.colorOf(ability);
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    switch (ability) {
+      case 'sword_flying_blade': {
+        this.handGlow(x + dx * 0.45, 1.25, z + dz * 0.45, color, 0xdff4ff);
+        this.fx.pull(x, 1.2, z, 1.2, 8, 0x9fdcff, 0.3, 0.35, 2);
+        const def = abilityById(ability);
+        this.launchBlade(x, z, yaw, def?.range ?? 9, (def?.timeline.windup ?? 0.4) + 0.3);
+        break;
+      }
+      case 'sword_twin_burst':
+        this.groundRunes.spawn(x, z, 2.2, 3, color, 0.85, 0.55);
+        this.fx.pull(x, 0.8, z, 2.4, 12, 0x4466ff, 0.35, 0.5, 3);
+        break;
+      case 'sword_dash_pierce':
+        this.handGlow(x + dx * 0.35, 1.1, z + dz * 0.35, 0xeaf6ff, color);
+        this.strips.add(
+          x - dx * 0.5,
+          0.3,
+          z - dz * 0.5,
+          x + dx * 3,
+          0.3,
+          z + dz * 3,
+          0x9fdcff,
+          0.8,
+          0.3,
+        );
+        break;
+      case 'hammer_leap':
+        this.dust.burst(x, 0.3, z, {
+          count: 8,
+          color: 0x9c8a6a,
+          speed: 2.6,
+          life: 0.4,
+          size: 0.8,
+          gravity: 1.2,
+          up: 0.3,
+        });
+        this.handGlow(x, 1.3, z, color, 0xffe6a0);
+        break;
+      case 'hammer_whirl':
+        this.fx.pull(x, 0.9, z, 2.2, 14, 0xff7a3d, 0.4, 0.4, 4);
+        this.fx.burst(x, 0.9, z, {
+          count: 10,
+          color,
+          speed: 3.4,
+          life: 0.35,
+          size: 0.4,
+          gravity: 1,
+          up: 0.5,
+        });
+        break;
+      case 'hammer_guard':
+        this.groundRings.spawn(x, z, 0.6, 1.6, color, 0.7, 0.3);
+        this.beams.spawn(x, z, 1.2, 1.4, color, 0.35, 0.3);
+        break;
+      case 'hammer_roar':
+        this.fx.pull(x, 1.0, z, 2.6, 16, 0xf2b632, 0.4, 0.4, 5);
+        this.dust.pull(x, 0.3, z, 2.6, 8, 0x9c8a6a, 0.8, 0.5, 3);
+        break;
+      case 'fire_dragon_fan': {
+        for (let i = 0; i < 5; i++) {
+          const a = yaw + ((i - 2) / 4) * (60 * Math.PI) / 180;
+          this.handGlow(x + Math.sin(a) * 0.6, 1.15, z + Math.cos(a) * 0.6, color, 0xffd27a);
+        }
+        break;
+      }
+      case 'fire_bind': {
+        this.groundRunes.spawn(x, z, 0.9, 1.25, color, 0.75, 0.5);
+        this.fx.burst(x, 1.0, z, {
+          count: 10,
+          color,
+          speed: 2.4,
+          life: 0.45,
+          size: 0.32,
+          gravity: -1.2,
+          up: 0.5,
+        });
+        const def = abilityById(ability);
+        this.launchSnake(x, z, yaw, def?.range ?? 6, (def?.timeline.windup ?? 0.3) + 0.15);
+        break;
+      }
+      case 'fire_field':
+        this.groundRings.spawn(x, z, 0.6, 1.4, color, 0.5, 0.55);
+        this.fx.burst(x, 0.3, z, {
+          count: 14,
+          color,
+          speed: 3,
+          life: 0.5,
+          size: 0.35,
+          gravity: -1.5,
+          up: 1,
+        });
+        break;
+      case 'sword_shield':
+        this.groundRings.spawn(x, z, 0.7, 1.2, 0x9fdcff, 0.7, 0.25);
+        break;
+      default:
+        this.handGlow(x + dx * 0.4, 1.1, z + dz * 0.4, color, 0xffffff);
+        break;
+    }
+  }
+
+  private launchBlade(x: number, z: number, yaw: number, distance: number, life: number): void {
+    const group = new THREE.Group();
+    const sword = buildSwordProp();
+    sword.scale.setScalar(1.8);
+    group.add(sword);
+    group.add(this.effectGlow(0xdff4ff, 2.2, 0.7));
+    group.position.set(x, 1.1, z);
+    this.scene.add(group);
+    this.travels.push({
+      group,
+      kind: 'blade',
+      ox: x,
+      oz: z,
+      dx: Math.sin(yaw),
+      dz: Math.cos(yaw),
+      distance,
+      born: performance.now(),
+      life: life * 1000,
+      px: x,
+      pz: z,
+      spin: 0,
+    });
+  }
+
+  private launchSnake(x: number, z: number, yaw: number, distance: number, life: number): void {
+    const group = new THREE.Group();
+    group.add(this.effectGlow(0xff6a1f, 1.3, 0.9));
+    group.add(this.effectGlow(0xffd27a, 0.6, 0.9));
+    group.position.set(x, 0.95, z);
+    this.scene.add(group);
+    this.travels.push({
+      group,
+      kind: 'snake',
+      ox: x,
+      oz: z,
+      dx: Math.sin(yaw),
+      dz: Math.cos(yaw),
+      distance,
+      born: performance.now(),
+      life: life * 1000,
+      px: x,
+      pz: z,
+      spin: 0,
+    });
+  }
+
+  private castActiveFx(
+    v: PlayerVisual,
+    def: CastDef,
+    ability: string,
+    pose: Pose,
+  ): void {
+    const color = this.colorOf(ability);
+    const x = pose.x;
+    const z = pose.z;
+    const yaw = pose.yaw;
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    switch (ability) {
+      case 'sword_dash_pierce': {
+        const len = def.hits[0]?.length ?? 12;
+        this.strips.add(x, 1.0, z, x + dx * len, 1.0, z + dz * len, 0xeaf6ff, 1, 0.6);
+        this.strips.add(x, 0.6, z, x + dx * len, 0.6, z + dz * len, 0x9fdcff, 0.7, 0.5);
+        this.strips.add(x, 1.4, z, x + dx * len, 1.4, z + dz * len, 0x3aa8ff, 0.6, 0.4);
+        this.fx.burst(x + dx * 1.2, 1.0, z + dz * 1.2, {
+          count: 14,
+          color: 0xdff4ff,
+          speed: 5,
+          life: 0.3,
+          size: 0.35,
+          gravity: 2,
+          up: 0.8,
+        });
+        this.glows.spawn(x, 1.0, z, 0xffffff, 2.6, 0.2, 0.75);
+        if (v === this.meshes.get(this.localId)) this.fovKick = FOV_KICK_TIME;
+        break;
+      }
+      case 'hammer_leap':
+        this.fx.burst(x, 2.2, z, {
+          count: 6,
+          color: 0xdff4ff,
+          speed: 2,
+          life: 0.25,
+          size: 0.32,
+          gravity: 0,
+        });
+        this.strips.add(x - 0.4, 3.6, z, x + 0.3, 2.6, z + 0.2, 0xbfe8ff, 1, 0.22);
+        this.strips.add(x + 0.3, 2.6, z + 0.2, x - 0.2, 1.6, z - 0.3, 0xbfe8ff, 0.9, 0.22);
+        this.dust.burst(x, 0.3, z, {
+          count: 8,
+          color: 0x9c8a6a,
+          speed: 2.4,
+          life: 0.5,
+          size: 0.8,
+          gravity: 1,
+          up: 0.4,
+        });
+        break;
+      case 'hammer_whirl':
+        this.whirlFx(v, x, z);
+        break;
+      case 'hammer_guard':
+        this.waves.spawn(x, z, color, 0.5, 1.8, 0.35, 0.65);
+        this.glows.spawn(x, 1.0, z, 0xffe6a0, 2.2, 0.25, 0.6);
+        break;
+      case 'hammer_roar':
+        this.waves.spawn(x, z, color, 0.6, 3.5, 0.45, 0.8);
+        this.dust.pull(x, 0.3, z, 3.5, 10, 0x9c8a6a, 0.9, 0.6, 5);
+        this.fx.burst(x, 0.8, z, {
+          count: 16,
+          color,
+          speed: 6,
+          life: 0.45,
+          size: 0.45,
+          gravity: 7,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.24);
+        break;
+      case 'fire_dragon_fan':
+        this.handGlow(x + dx * 0.7, 1.2, z + dz * 0.7, color, 0xffd27a);
+        this.fx.burst(x + dx * 0.7, 1.2, z + dz * 0.7, {
+          count: 10,
+          color: 0xffd27a,
+          speed: 4,
+          life: 0.3,
+          size: 0.35,
+          gravity: 0,
+          up: 0.4,
+        });
+        break;
+      case 'fire_bind':
+        this.handGlow(x + dx * 0.5, 1.1, z + dz * 0.5, color, 0xffd27a);
+        break;
+      case 'fire_field':
+        this.groundCracks.spawn(x, z, 2.6, 3.2, 0xff3b1f, 0.6, 0.7);
+        this.fx.burst(x, 0.4, z, {
+          count: 16,
+          color,
+          speed: 3.6,
+          life: 0.5,
+          size: 0.4,
+          gravity: -1.5,
+          up: 1.2,
+        });
+        break;
+      default: {
+        const clip = def.anim.active;
+        if (clip) this.playOneShot(v, clip);
+        break;
+      }
+    }
+  }
+
+  private handGlow(x: number, y: number, z: number, color: number, core: number): void {
+    this.glows.spawn(x, y, z, color, 1.8, 0.2, 0.7);
+    this.glows.spawn(x, y, z, core, 0.9, 0.14, 0.9);
+    this.fx.burst(x, y, z, {
+      count: 4,
+      color,
+      speed: 1.6,
+      life: 0.25,
+      size: 0.3,
+      gravity: -0.6,
+      up: 0.4,
+    });
+  }
+
+  private basicFx(ability: string, x: number, z: number, yaw: number, combo: number): void {
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    const color = this.colorOf(ability);
+    const step = ((combo % 4) + 4) % 4;
+    const heavy = step === 3;
+    this.weaponTrail(ability, x, z, yaw, step);
+    switch (ability) {
+      case 'sword_basic':
+        this.crescentFlash(
+          x + dx * (heavy ? 1.7 : 1.1),
+          z + dz * (heavy ? 1.7 : 1.1),
+          yaw,
+          heavy ? 0xffffff : 0xdff4ff,
+          heavy ? 1.9 : 1.1,
+          step === 0 ? -0.4 : step === 1 ? 0.4 : 0,
+        );
+        this.fx.burst(x + dx * 1.2, 0.9, z + dz * 1.2, {
+          count: heavy ? 6 : 3,
+          color: 0x9fdcff,
+          speed: 3,
+          life: 0.25,
+          size: 0.3,
+          gravity: 2,
+          up: 0.5,
+        });
+        break;
+      case 'hammer_basic': {
+        this.dust.burst(x + dx * 1.1, 0.35, z + dz * 1.1, {
+          count: 3,
+          color: 0x9c8a6a,
+          speed: 2.2,
+          life: 0.4,
+          size: 0.7,
+          gravity: 1.2,
+          up: 0.3,
+        });
+        if (heavy) {
+          this.groundCracks.spawn(x + dx * 1.4, z + dz * 1.4, 0.8, 1.7, color, 0.8, 0.7);
+          this.dust.burst(x + dx * 1.2, 0.35, z + dz * 1.2, {
+            count: 5,
+            color: 0x8f7f63,
+            speed: 3.8,
+            life: 0.55,
+            size: 0.9,
+            gravity: 1.4,
+            up: 0.4,
+          });
+          this.shakeAt(x, z, 0.2);
+        }
+        break;
+      }
+      case 'fire_basic':
+        this.glows.spawn(x + dx * 1.0, 1.0, z + dz * 1.0, 0xffd27a, heavy ? 2.6 : 1.8, 0.18, 0.85);
+        this.fx.burst(x + dx * 1.1, 1.0, z + dz * 1.1, {
+          count: heavy ? 9 : 6,
+          color,
+          speed: 4.5,
+          life: 0.3,
+          size: 0.4,
+          gravity: 4,
+          up: 0.8,
+        });
+        break;
+      case 'unarmed_basic':
+        this.crescentFlash(
+          x + dx * (heavy ? 0.85 : 0.55),
+          z + dz * (heavy ? 0.85 : 0.55),
+          yaw,
+          0xffe9a8,
+          heavy ? 1.4 : 0.8,
+          step === 0 ? -0.5 : step === 1 ? 0.5 : 0,
+        );
+        this.dust.burst(x + dx * 0.6, 0.55, z + dz * 0.6, {
+          count: heavy ? 4 : 2,
+          color: 0xc9a227,
+          speed: 2.2,
+          life: 0.3,
+          size: 0.45,
+          gravity: 2,
+          up: 0.4,
+        });
+        break;
+      default:
+        this.crescentFlash(x + dx, z + dz, yaw, color);
+        break;
+    }
+  }
+
+  /** Per-step swing arc: left slash, right slash, thrust/spin, heavy overhead. */
+  private weaponTrail(ability: string, x: number, z: number, yaw: number, step: number): void {
+    const heavy = step === 3;
+    const color = this.colorOf(ability);
+    const core =
+      ability === 'hammer_basic'
+        ? 0xffd27a
+        : ability === 'fire_basic'
+          ? 0xffd27a
+          : ability === 'unarmed_basic'
+            ? 0xffe9a8
+            : 0xdff4ff;
+    const reach =
+      ability === 'hammer_basic'
+        ? 3.0
+        : ability === 'sword_basic'
+          ? 2.5
+          : ability === 'fire_basic'
+            ? 2.7
+            : 1.8;
+    const segments = heavy ? 12 : 7;
+
+    let a0: number;
+    let a1: number;
+    let y0: number;
+    let y1: number;
+    if (step === 0) {
+      a0 = yaw - 1.05;
+      a1 = yaw + 0.2;
+      y0 = 1.45;
+      y1 = 0.7;
+    } else if (step === 1) {
+      a0 = yaw + 1.05;
+      a1 = yaw - 0.2;
+      y0 = 0.7;
+      y1 = 1.45;
+    } else if (step === 2) {
+      a0 = yaw - 0.35;
+      a1 = yaw + 0.35;
+      y0 = 1.0;
+      y1 = 1.0;
+    } else {
+      a0 = yaw - 1.45;
+      a1 = yaw + 1.45;
+      y0 = 1.8;
+      y1 = 0.55;
+    }
+
+    const width = heavy ? 1.05 : 0.8;
+    let px = 0;
+    let py = 0;
+    let pz = 0;
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const a = a0 + (a1 - a0) * t;
+      const r = 0.35 + t * reach;
+      const bx = x + Math.sin(a) * r;
+      const bz = z + Math.cos(a) * r;
+      const by = y0 + (y1 - y0) * t;
+      if (i > 0) {
+        this.strips.add(px, py + 0.05, pz, bx, by + 0.05, bz, core, width, 0.2);
+        this.strips.add(px, py - 0.12, pz, bx, by - 0.12, bz, color, width * 0.7, 0.26);
+      }
+      px = bx;
+      py = by;
+      pz = bz;
+    }
+
+    if (step === 2) {
+      const fx = x + Math.sin(yaw);
+      const fz = z + Math.cos(yaw);
+      this.strips.add(fx, 1.0, fz, x + Math.sin(yaw) * (reach + 0.5), 1.0, z + Math.cos(yaw) * (reach + 0.5), core, 1, 0.16);
+      this.strips.add(x, 0.45, z, x + Math.sin(yaw) * reach, 0.75, z + Math.cos(yaw) * reach, color, 0.65, 0.2);
+    }
+    if (heavy) {
+      this.waves.spawn(x + Math.sin(yaw) * 0.8, z + Math.cos(yaw) * 0.8, color, 0.45, 2.5, 0.3, 0.65);
+      this.glows.spawn(
+        x + Math.sin(yaw) * 1.7,
+        y1 + 0.15,
+        z + Math.cos(yaw) * 1.7,
+        core,
+        3.1,
+        0.2,
+        0.8,
+      );
+      this.shakeAt(x, z, 0.18);
+    }
+  }
+
+  private crescentFlash(
+    x: number,
+    z: number,
+    yaw: number,
     color: number,
-    tilt: number,
-    scale: number,
+    scale = 1.1,
+    tilt = 0,
   ): void {
     const mat = new THREE.MeshBasicMaterial({
       color,
@@ -977,122 +1706,424 @@ export class World {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const mesh = new THREE.Mesh(this.slashGeo, mat);
-    mesh.position.set(x, 0.72, z);
-    // Lean the crescent toward the fixed isometric camera; a little yaw keeps attack
-    // direction readable without turning the arc edge-on for sideways attacks.
-    mesh.rotation.set(-0.35, facing * 0.35, tilt);
+    const mesh = new THREE.Mesh(GEO.crescent, mat);
+    mesh.position.set(x, 0.85, z);
+    mesh.rotation.set(-Math.PI / 2, 0, -yaw + Math.PI / 2 + tilt);
     mesh.scale.setScalar(scale);
     this.scene.add(mesh);
-    this.slashes.push({
+    this.flashes.push({
       mesh,
       mat,
-      born: performance.now(),
+      start: performance.now(),
+      until: performance.now() + 220,
+      ms: 220,
+      from: scale,
+      to: scale * 1.55,
       base: 0.85,
-      scale0: scale,
-      scale1: scale * 1.35,
-      spin: tilt >= 0 ? 2.4 : -2.4,
     });
   }
 
-  /** Per-kit basic-attack wind-up; `yaw` faces the attack direction. */
-  basicSwing(kit: string, x: number, z: number, yaw: number): void {
-    const dx = Math.sin(yaw);
-    const dz = Math.cos(yaw);
-    if (kit === 'hoa_linh') {
-      const px = x + dx * 1.1;
-      const pz = z + dz * 1.1;
-      this.glows.spawn(px, 1.05, pz, 0xff7a3d, 1.7, 0.16, 0.8);
-      this.fx.burst(px, 1.05, pz, {
-        count: 5,
-        color: 0xff9a4a,
-        speed: 3.2,
-        life: 0.2,
-        size: 0.34,
-        gravity: 5,
-        up: 0.4,
-      });
-      return;
+  private hitFx(ability: string, x: number, z: number, heavy = false): void {
+    const color = ability ? this.colorOf(ability) : 0xffb057;
+    switch (ability) {
+      case 'sword_basic':
+        this.fx.burst(x, 1.0, z, {
+          count: heavy ? 9 : 6,
+          color: 0xeaf6ff,
+          speed: heavy ? 8 : 6.5,
+          life: 0.3,
+          size: 0.34,
+          gravity: 9,
+          up: 1.6,
+        });
+        this.waves.spawn(x, z, 0x9fdcff, heavy ? 0.65 : 0.4, heavy ? 2.4 : 1.6, 0.3, 0.6);
+        this.glows.spawn(x, 1.0, z, 0xdff4ff, heavy ? 2.8 : 1.8, 0.16, 0.65);
+        this.shakeAt(x, z, heavy ? 0.16 : 0.06);
+        break;
+      case 'unarmed_basic':
+        this.fx.burst(x, 0.9, z, {
+          count: heavy ? 8 : 4,
+          color: 0xffe9a8,
+          speed: 4.5,
+          life: 0.26,
+          size: 0.32,
+          gravity: 6,
+          up: 1.1,
+        });
+        this.dust.burst(x, 0.5, z, {
+          count: heavy ? 4 : 2,
+          color: 0xc9a227,
+          speed: 2,
+          life: 0.28,
+          size: 0.5,
+          gravity: 1.4,
+          up: 0.3,
+        });
+        this.waves.spawn(x, z, 0xffe9a8, heavy ? 0.6 : 0.35, heavy ? 2.2 : 1.4, 0.3, 0.55);
+        this.glows.spawn(x, 0.9, z, 0xffd27a, heavy ? 2.4 : 1.5, 0.15, 0.6);
+        this.shakeAt(x, z, heavy ? 0.14 : 0.04);
+        break;
+      case 'sword_flying_blade':
+        this.waves.spawn(x, z, 0xdff4ff, 0.5, 2.2, 0.38, 0.75);
+        this.groundCracks.spawn(x, z, 1.4, 2, 0x9fdcff, 0.6, 0.6);
+        this.fx.burst(x, 0.9, z, {
+          count: 12,
+          color: 0xeaf6ff,
+          speed: 7,
+          life: 0.4,
+          size: 0.4,
+          gravity: 10,
+          up: 1.4,
+        });
+        this.fx.burst(x, 0.6, z, {
+          count: 8,
+          color: 0x3aa8ff,
+          speed: 5,
+          life: 0.55,
+          size: 0.5,
+          gravity: 15,
+        });
+        this.shakeAt(x, z, 0.14);
+        break;
+      case 'sword_twin_burst':
+        this.beams.spawn(x, z, 0.9, 4.5, 0xffffff, 0.7, 0.26);
+        this.waves.spawn(x, z, 0xffffff, 0.6, 2.8, 0.35, 0.7);
+        this.fx.burst(x, 0.8, z, {
+          count: 14,
+          color: 0xdfefff,
+          speed: 6,
+          life: 0.4,
+          size: 0.42,
+          gravity: 7,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.13);
+        break;
+      case 'sword_shield':
+        this.waves.spawn(x, z, 0x9fdcff, 0.7, 1.8, 0.3, 0.55);
+        break;
+      case 'sword_dash_pierce':
+        this.crescentFlash(x, z, Math.atan2(x - this.target.x, z - this.target.z), 0xeaf6ff);
+        this.fx.burst(x, 0.9, z, {
+          count: 10,
+          color: 0xdff4ff,
+          speed: 6,
+          life: 0.3,
+          size: 0.36,
+          gravity: 6,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.1);
+        break;
+      case 'hammer_basic':
+        this.fx.burst(x, 0.9, z, {
+          count: heavy ? 8 : 5,
+          color: 0xffd27a,
+          speed: heavy ? 6.5 : 5,
+          life: 0.32,
+          size: 0.4,
+          gravity: 9,
+          up: 1.2,
+        });
+        this.waves.spawn(x, z, color, heavy ? 0.7 : 0.45, heavy ? 2.8 : 2, 0.3, 0.6);
+        this.dust.burst(x, 0.35, z, {
+          count: heavy ? 6 : 3,
+          color: 0x8f7f63,
+          speed: 2.4,
+          life: 0.4,
+          size: 0.8,
+          gravity: 1.2,
+          up: 0.3,
+        });
+        this.shakeAt(x, z, heavy ? 0.18 : 0.08);
+        break;
+      case 'hammer_leap':
+        this.groundCracks.spawn(x, z, 1.8, 2.6, color, 0.8, 1.1);
+        this.waves.spawn(x, z, color, 0.6, 2.6, 0.4, 0.8);
+        this.dust.burst(x, 0.35, z, {
+          count: 12,
+          color: 0x9c8a6a,
+          speed: 4.5,
+          life: 0.6,
+          size: 1,
+          gravity: 1.4,
+          up: 0.6,
+        });
+        this.fx.burst(x, 0.5, z, {
+          count: 8,
+          color: 0xffd27a,
+          speed: 5.5,
+          life: 0.5,
+          size: 0.5,
+          gravity: 13,
+          up: 1.8,
+        });
+        this.shakeAt(x, z, 0.28);
+        break;
+      case 'hammer_whirl':
+        this.fx.burst(x, 0.9, z, {
+          count: 7,
+          color: 0xffd27a,
+          speed: 4.5,
+          life: 0.28,
+          size: 0.34,
+          gravity: 6,
+          up: 1,
+        });
+        this.waves.spawn(x, z, color, 0.3, 1.2, 0.24, 0.5);
+        this.shakeAt(x, z, 0.04);
+        break;
+      case 'hammer_guard':
+        this.waves.spawn(x, z, color, 0.7, 1.9, 0.3, 0.55);
+        this.glows.spawn(x, 1.0, z, 0xffe6a0, 1.8, 0.2, 0.6);
+        break;
+      case 'hammer_roar':
+        this.groundCracks.spawn(x, z, 0.9, 1.6, 0xff3b2f, 0.8, 4);
+        this.waves.spawn(x, z, 0xff5533, 0.5, 2.2, 0.4, 0.7);
+        this.fx.burst(x, 1.0, z, {
+          count: 10,
+          color: 0xff6a4d,
+          speed: 5,
+          life: 0.4,
+          size: 0.38,
+          gravity: 8,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.12);
+        break;
+      case 'fire_basic':
+        this.fx.burst(x, 0.9, z, {
+          count: heavy ? 10 : 6,
+          color,
+          speed: heavy ? 6.5 : 5,
+          life: 0.32,
+          size: 0.42,
+          gravity: 7,
+          up: 1.2,
+        });
+        this.glows.spawn(x, 0.95, z, 0xffd27a, heavy ? 3 : 1.8, 0.18, 0.7);
+        this.waves.spawn(x, z, 0xff6a1f, heavy ? 0.6 : 0.35, heavy ? 2.3 : 1.4, 0.28, 0.5);
+        this.shakeAt(x, z, heavy ? 0.12 : 0.05);
+        break;
+      case 'fire_dragon_fan':
+        this.fx.burst(x, 0.9, z, {
+          count: 12,
+          color,
+          speed: 5.5,
+          life: 0.35,
+          size: 0.42,
+          gravity: 5,
+          up: 0.8,
+        });
+        this.waves.spawn(x, z, 0x6fb7ff, 0.4, 1.6, 0.3, 0.55);
+        this.shakeAt(x, z, 0.05);
+        break;
+      case 'fire_bind':
+        this.spawnCoil(x, z);
+        this.groundRunes.spawn(x, z, 0.6, 1.1, color, 0.75, 0.5);
+        this.fx.burst(x, 0.9, z, {
+          count: 12,
+          color,
+          speed: 4.5,
+          life: 0.4,
+          size: 0.36,
+          gravity: 2,
+          up: 0.8,
+        });
+        this.shakeAt(x, z, 0.07);
+        break;
+      case 'fire_drunken_step':
+        break;
+      case 'fire_field':
+        this.fx.burst(x, 0.4, z, {
+          count: 7,
+          color,
+          speed: 3.4,
+          life: 0.3,
+          size: 0.32,
+          gravity: -1,
+          up: 0.6,
+        });
+        break;
+      default:
+        this.waves.spawn(x, z, color, 0.35, 1.6, 0.3, 0.5);
+        this.fx.burst(x, 0.8, z, {
+          count: 8,
+          color,
+          speed: 4.5,
+          life: 0.3,
+          size: 0.36,
+          gravity: 7,
+          up: 1,
+        });
+        break;
     }
-    if (kit === 'hac_anh') {
-      this.slashAt(x + dx * 1.15, z + dz * 1.15, yaw, 0xb07cff, 0.55, 1.15);
-      return;
-    }
-    if (kit === 'thiet_bich') {
-      const px = x + dx * 0.9;
-      const pz = z + dz * 0.9;
-      this.waves.spawn(px, pz, 0xffd27a, 0.35, 1.3, 0.28, 0.45);
-      this.dust.burst(px, 0.35, pz, {
-        count: 4,
-        color: 0x9c8a6a,
-        speed: 1.6,
-        life: 0.35,
-        size: 0.7,
-        gravity: 1,
-        up: 0.25,
-      });
-      return;
-    }
-    this.swing(x, z);
   }
 
-  /** Per-kit basic-attack impact; `sx,sz` is the shooter and `x,z` the target. */
-  basicHit(kit: string, sx: number, sz: number, x: number, z: number): void {
-    const facing = Math.atan2(x - sx, z - sz);
-    if (kit === 'hoa_linh') {
-      this.tracer(sx, sz, x, z, 0xff7a3d);
-      // A few embers along the hitscan path make the mage bolt readable at top-down scale.
-      for (let i = 1; i <= 5; i++) {
-        const t = i / 6;
-        this.fx.trail(sx + (x - sx) * t, 1.0, sz + (z - sz) * t, 0xff9a4a, 0.3);
-      }
-      this.fx.burst(x, 0.85, z, {
-        count: 10,
-        color: 0xff9a4a,
-        speed: 5,
-        life: 0.3,
-        size: 0.45,
-        gravity: 9,
-        up: 1.2,
-      });
-      this.glows.spawn(x, 0.95, z, 0xff7a3d, 2.1, 0.2, 0.7);
-      this.shakeAt(x, z, 0.07);
-      this.hitAnimAt(x, z);
-      return;
+  private whirlFx(v: PlayerVisual, x: number, z: number): void {
+    this.waves.spawn(x, z, 0xff7a3d, 0.6, 2.5, 0.3, 0.6);
+    this.fx.burst(x, 0.8, z, {
+      count: 16,
+      color: 0xff7a3d,
+      speed: 5,
+      life: 0.35,
+      size: 0.45,
+      gravity: 0,
+      up: 0.4,
+    });
+    const group = this.ensureWhirl(v);
+    group.visible = true;
+  }
+
+  private ensureWhirl(v: PlayerVisual): THREE.Group {
+    if (v.whirl) return v.whirl;
+    const group = new THREE.Group();
+    const inner = new THREE.Mesh(
+      GEO.torus,
+      new THREE.MeshBasicMaterial({
+        color: 0xff7a3d,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    inner.rotation.x = Math.PI / 2;
+    inner.scale.setScalar(1.5);
+    inner.position.y = 0.35;
+    const outer = new THREE.Mesh(
+      GEO.torus,
+      new THREE.MeshBasicMaterial({
+        color: 0xffd27a,
+        transparent: true,
+        opacity: 0.4,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    outer.rotation.x = Math.PI / 2;
+    outer.scale.setScalar(2.2);
+    outer.position.y = 0.65;
+    group.add(inner, outer);
+    group.visible = false;
+    v.group.add(group);
+    v.whirl = group;
+    return group;
+  }
+
+  private drunkFx(x: number, z: number, yaw: number): void {
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    this.dust.burst(x, 1.1, z, {
+      count: 10,
+      color: 0x8a2be2,
+      speed: 2.2,
+      life: 0.55,
+      size: 0.3,
+      gravity: 12,
+      up: 0.3,
+    });
+    this.fx.burst(x, 1.0, z, {
+      count: 8,
+      color: 0xffb057,
+      speed: 2.8,
+      life: 0.5,
+      size: 0.28,
+      gravity: -0.8,
+      up: 0.6,
+    });
+    for (let i = 1; i <= 3; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      this.later(i * 0.09, () =>
+        this.spawnGhost(
+          x - dx * (1.1 + i * 0.55) + dz * side * 0.3,
+          z - dz * (1.1 + i * 0.55) - dx * side * 0.3,
+        ),
+      );
     }
-    if (kit === 'hac_anh') {
-      this.slashAt(x, z, facing, 0xb07cff, -0.55, 1.3);
-      this.slashAt(x, z, facing, 0xd45cff, 0.55, 1.05);
-      this.fx.burst(x, 0.9, z, {
-        count: 8,
-        color: 0xb07cff,
-        speed: 4.6,
-        life: 0.28,
-        size: 0.4,
-        gravity: 8,
-        up: 1.1,
+    this.spawnButterflies(x, z);
+  }
+
+  private spawnGhost(x: number, z: number): void {
+    const mat = new THREE.SpriteMaterial({
+      map: this.silhouetteTex,
+      color: 0xff9a4a,
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, 1.2, z);
+    sprite.scale.set(1.15, 2.3, 1);
+    this.scene.add(sprite);
+    this.ghosts.push({ sprite, mat, born: performance.now(), life: 700 });
+  }
+
+  private spawnButterflies(x: number, z: number, count = 6): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.9 + Math.random() * 1.1;
+      const mat = new THREE.SpriteMaterial({
+        map: this.softTex,
+        color: i % 2 === 0 ? 0xffd27a : 0xff6a1f,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false,
       });
-      this.shakeAt(x, z, 0.09);
-      this.hitAnimAt(x, z);
-      return;
-    }
-    if (kit === 'thiet_bich') {
-      this.tracer(sx, sz, x, z, 0xffd27a);
-      this.waves.spawn(x, z, 0xffd27a, 0.45, 2.8, 0.42, 0.65);
-      this.dust.burst(x, 0.45, z, {
-        count: 7,
-        color: 0x8f7f63,
-        speed: 2.6,
-        life: 0.5,
-        size: 0.85,
-        gravity: 1.4,
-        up: 0.35,
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x + Math.cos(a) * r, 1.7 + Math.random() * 1.1, z + Math.sin(a) * r);
+      sprite.scale.setScalar(0.3);
+      this.scene.add(sprite);
+      this.flutters.push({
+        sprite,
+        born: performance.now(),
+        life: 1000 + Math.random() * 600,
+        ox: sprite.position.x,
+        oy: sprite.position.y,
+        oz: sprite.position.z,
+        phase: Math.random() * Math.PI * 2,
       });
-      this.shakeAt(x, z, 0.22);
-      this.hitAnimAt(x, z);
-      return;
     }
-    this.hit(x, z);
+  }
+
+  private spawnFloater(x: number, z: number, y: number, text: string): void {
+    if (!this.neTex) this.neTex = textTexture(text);
+    const mat = new THREE.SpriteMaterial({
+      map: this.neTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      depthTest: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, y, z);
+    sprite.scale.set(2.4, 1.2, 1);
+    this.scene.add(sprite);
+    this.floaters.push({ sprite, born: performance.now(), life: 950, vy: 0.9 });
+  }
+
+  private spawnCoil(x: number, z: number): void {
+    for (let i = 0; i < 3; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i === 1 ? 0xffd27a : 0xff6a1f,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(GEO.torus, mat);
+      mesh.position.set(x, 0.45 + i * 0.5, z);
+      mesh.rotation.x = Math.PI / 2;
+      mesh.scale.setScalar(0.85 + i * 0.2);
+      this.scene.add(mesh);
+      this.coils.push({ mesh, mat, born: performance.now(), life: 700, y: 0.45 + i * 0.5 });
+    }
   }
 
   buildMap(map: MapData): void {
@@ -1101,7 +2132,7 @@ export class World {
     const root = new THREE.Group();
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(map.size, map.size),
-      new THREE.MeshLambertMaterial({ color: 0x141b23 }),
+      new THREE.MeshBasicMaterial({ color: 0x141b23 }),
     );
     ground.rotation.x = -Math.PI / 2;
     root.add(ground);
@@ -1189,6 +2220,47 @@ void main() {
     });
   }
 
+  /**
+   * Prop builders run along +Y. The hand bone's finger axis is +Y too, but a
+   * gripped handle runs through the fist along the knuckle line, which is the
+   * hand's +Z. Rotating the holder by 90 degrees about X leaves the blade out
+   * of the thumb side instead of extending the fingers; the offset puts the
+   * grip in the palm. The mesh inherits the model's ~0.95 uniform scale.
+   */
+  private mountProp(
+    bone: THREE.Object3D | undefined,
+    prop: THREE.Group,
+    scale: number,
+    y: number,
+    rotX = 0,
+  ): void {
+    if (!bone) return;
+    const holder = new THREE.Group();
+    holder.position.y = y;
+    holder.rotation.x = rotX;
+    holder.scale.setScalar(scale);
+    holder.add(prop);
+    bone.add(holder);
+  }
+
+  private attachWeapons(v: PlayerVisual, model: THREE.Group): void {
+    const kind: WeaponKind | undefined = KIT_WEAPON[v.kit];
+    if (!kind) return;
+    const right = model.getObjectByName('hand_r');
+    const left = model.getObjectByName('hand_l');
+    if (kind === 'sword') {
+      this.mountProp(right, buildSwordProp(), 0.8, 0.06, Math.PI / 2);
+      return;
+    }
+    if (kind === 'hammer') {
+      this.mountProp(right, buildHammerProp(), 0.65, 0.08, Math.PI / 2);
+      this.mountProp(left, buildHammerProp(), 0.65, 0.08, Math.PI / 2);
+      return;
+    }
+    this.mountProp(right, buildGauntletProp(), 1.0, 0);
+    this.mountProp(left, buildGauntletProp(), 1.0, 0);
+  }
+
   private ensure(id: string, kit: string): PlayerVisual {
     const name = KIT_MODEL[kit];
     const existing = this.meshes.get(id);
@@ -1209,20 +2281,163 @@ void main() {
     shield.position.y = 0.9;
     shield.visible = false;
 
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(2.6, 20, 14), this.aura(0xffd27a, 0.6));
-    dome.position.y = 0.9;
-    dome.visible = false;
+    const bell = new THREE.Mesh(
+      new THREE.SphereGeometry(1.9, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+      this.aura(0xffd27a, 0.7),
+    );
+    bell.position.y = 0.1;
+    bell.visible = false;
+
+    const bellRim = new THREE.Mesh(
+      new THREE.TorusGeometry(1.9, 0.05, 6, 48),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd27a,
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    bellRim.rotation.x = Math.PI / 2;
+    bellRim.position.y = 0.12;
+    bellRim.visible = false;
+
+    const phantoms = new THREE.Group();
+    for (let i = 0; i < 4; i++) {
+      const blade = new THREE.Mesh(GEO.blade, PHANTOM_MAT);
+      const a = (i / 4) * Math.PI * 2;
+      blade.position.set(Math.cos(a) * 1.15, 0.9 + (i % 2) * 0.35, Math.sin(a) * 1.15);
+      blade.rotation.z = Math.PI / 2;
+      blade.rotation.y = -a;
+      blade.scale.setScalar(0.9);
+      phantoms.add(blade);
+    }
+    phantoms.visible = false;
+
+    const tRingMat = this.previewMaterial(0xffffff, 0.3);
+    const tSectorMat = this.previewMaterial(0xffffff, 0.22);
+    const tLineMat = this.previewMaterial(0xffffff, 0.22);
+    const barFillMat = new THREE.SpriteMaterial({
+      map: this.softTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const statusTextMat = new THREE.SpriteMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const statusText = new THREE.Sprite(statusTextMat);
+    statusText.scale.set(2.4, 1.1, 1);
+    statusText.visible = false;
+
+    const flashMat = new THREE.SpriteMaterial({
+      map: this.silhouetteTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const flashFx = new THREE.Sprite(flashMat);
+    flashFx.position.y = 1.2;
+    flashFx.scale.set(1.35, 2.7, 1);
+    flashFx.visible = false;
+
+    const drunkAura = new THREE.Mesh(new THREE.SphereGeometry(0.82, 16, 10), this.aura(0xff8a3d, 0.9));
+    drunkAura.position.y = 1.0;
+    drunkAura.visible = false;
 
     const visual: PlayerVisual = {
       group,
       barIndex: this.allocBar(),
       barY: 2.0,
       shield,
-      dome,
+      bell,
+      bellRim,
+      phantoms,
       shadowIndex: this.allocShadow(),
       fallback: true,
       kit,
+      shieldWas: 0,
+      domeWas: false,
+      evadeWas: false,
+      castPhase: '',
+      lastCastAbility: '',
+      castFxAbility: '',
+      castFxAt: 0,
+      sustainT: 0,
+      combo: 0,
+      statusText,
+      statusTextMat,
+      statusLabel: '',
+      flashFx,
+      flashMat,
+      flashUntil: 0,
+      flashDur: 0,
+      knockX: 0,
+      knockZ: 0,
+      knockAt: 0,
+      drunkAura,
+      statusRing: new THREE.Mesh(
+        new THREE.RingGeometry(1.2, 1.42, 48),
+        new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.4,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      ),
+      tRing: new THREE.Mesh(GEO.ring, tRingMat),
+      tRingMat,
+      tSector: new THREE.Mesh(this.sector(90), tSectorMat),
+      tSectorMat,
+      tLine: new THREE.Mesh(GEO.plane, tLineMat),
+      tLineMat,
+      barBg: new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.softTex,
+          color: 0x475569,
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        }),
+      ),
+      barFill: new THREE.Sprite(barFillMat),
+      barFillMat,
     };
+
+    visual.tRing.rotation.x = -Math.PI / 2;
+    visual.tRing.position.y = 0.06;
+    visual.tRing.visible = false;
+    visual.tSector.position.y = 0.06;
+    visual.tSector.visible = false;
+    visual.tLine.rotation.x = Math.PI / 2;
+    visual.tLine.position.y = 0.06;
+    visual.tLine.visible = false;
+    group.add(visual.tRing, visual.tSector, visual.tLine);
+    visual.barBg.scale.set(2.2, 0.18, 1);
+    visual.barFill.scale.set(2.0, 0.1, 1);
+    visual.barBg.visible = false;
+    visual.barFill.visible = false;
+    visual.barBg.position.y = 2.6;
+    visual.barFill.position.y = 2.6;
+    group.add(visual.barBg, visual.barFill);
+
+    group.add(shield, bell, bellRim, phantoms, statusText, flashFx, drunkAura);
+
+    visual.statusRing.rotation.x = -Math.PI / 2;
+    visual.statusRing.position.y = 0.065;
+    visual.statusRing.visible = false;
+    group.add(visual.statusRing);
 
     if (id === this.localId) {
       const ring = new THREE.Mesh(
@@ -1241,42 +2456,18 @@ void main() {
       visual.ring = ring;
     }
 
-    const statusRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.2, 1.42, 48),
-      new THREE.MeshBasicMaterial({
-        color: 0xb07cff,
-        transparent: true,
-        opacity: 0.4,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    );
-    statusRing.rotation.x = -Math.PI / 2;
-    statusRing.position.y = 0.065;
-    statusRing.visible = false;
-    group.add(statusRing);
-    visual.statusRing = statusRing;
-
     const asset = name ? this.chars.clone(name) : null;
 
     if (asset) {
       const model = asset.scene;
       model.updateMatrixWorld(true);
 
-      let scale = 1.3;
-      const head = model.getObjectByName('head');
-      const foot = model.getObjectByName('footl') ?? model.getObjectByName('footr');
-      if (head && foot) {
-        const hp = new THREE.Vector3();
-        const fp = new THREE.Vector3();
-        head.getWorldPosition(hp);
-        foot.getWorldPosition(fp);
-        const body = hp.y - fp.y;
-        if (body > 0.2) scale = 1.55 / body;
-      }
+      const natural = new THREE.Box3().setFromObject(model);
+      const naturalHeight = natural.max.y - natural.min.y;
+      const scale = naturalHeight > 0.1 ? CHAR_HEIGHT / naturalHeight : 1;
+      const baseY = -natural.min.y * scale;
       model.scale.setScalar(scale);
-      model.position.y = 0;
+      model.position.y = baseY;
       model.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(model);
       visual.barY = Math.max(2.0, bounds.max.y + 0.35);
@@ -1308,59 +2499,54 @@ void main() {
         }
       });
       group.add(model);
+      this.attachWeapons(visual, model);
 
       const mixer = new THREE.AnimationMixer(model);
-      const lower = new Map<string, THREE.AnimationAction>();
-      const upper = new Map<string, THREE.AnimationAction>();
       const oneShots = new Map<string, THREE.AnimationAction>();
-      let death: THREE.AnimationAction | null = null;
-
-      for (const clipName of ANIM_CLIPS) {
-        const clip = THREE.AnimationClip.findByName(asset.clips, clipName);
-        if (!clip) continue;
-        if (clipName === 'Death_A') {
-          death = mixer.clipAction(clip);
-        } else if (LOOP_CLIPS[clipName]) {
-          lower.set(clipName, mixer.clipAction(layerClip(clip, true)));
-          upper.set(clipName, mixer.clipAction(layerClip(clip, false)));
-        } else if (ONE_SHOT_CLIPS[clipName]) {
-          oneShots.set(clipName, mixer.clipAction(layerClip(clip, false)));
-        }
+      const loops = new Map<string, THREE.AnimationAction>();
+      for (const clip of asset.clips) {
+        const action = mixer.clipAction(clip);
+        oneShots.set(clip.name, action);
+        if (LOOP_CLIPS[clip.name]) loops.set(clip.name, action);
       }
 
-      const idleClip = THREE.AnimationClip.findByName(asset.clips, 'Idle');
-      const hitClip = THREE.AnimationClip.findByName(asset.clips, 'Hit_A');
-      const flinchClip =
-        idleClip && hitClip ? additiveFlinchClip(hitClip, idleClip) : null;
-      const flinch = flinchClip ? mixer.clipAction(flinchClip) : null;
-      if (flinch) {
-        flinch.setLoop(THREE.LoopOnce, 1);
-        flinch.clampWhenFinished = false;
+      const death = oneShots.get(DEATH_CLIP) ?? null;
+      if (death) {
+        death.setLoop(THREE.LoopOnce, 1);
+        death.clampWhenFinished = true;
       }
 
       const anim: AnimState = {
         mixer,
-        lower,
-        upper,
         oneShots,
+        loops,
         death,
-        flinch,
-        flinchDone: false,
-        lowerClip: '',
-        lowerAction: null,
-        upperClip: '',
-        upperAction: null,
+        loopAction: null,
+        loopOut: false,
         oneShot: null,
         dead: false,
         lastX: 0,
         lastZ: 0,
         lastT: 0,
+        velX: 0,
+        velZ: 0,
+        moveClip: IDLE_CLIP,
+        moveAt: 0,
+        animScale: 1,
+        yaw: 0,
+        lean: 0,
+        baseY,
+        castAbility: '',
+        castPhase: '',
+        castClip: '',
+        spinAngle: 0,
       };
 
       mixer.addEventListener('finished', (e) => {
         const ev = e as unknown as { action?: THREE.AnimationAction };
-        if (anim.oneShot && ev.action === anim.oneShot) anim.oneShot = null;
-        if (anim.flinch && ev.action === anim.flinch) anim.flinchDone = true;
+        if (anim.oneShot && ev.action === anim.oneShot) {
+          anim.oneShot = null;
+        }
       });
 
       this.startLoops(anim);
@@ -1386,7 +2572,6 @@ void main() {
       visual.nose = nose;
     }
 
-    group.add(shield, dome);
     this.scene.add(group);
     this.meshes.set(id, visual);
     return visual;
@@ -1399,11 +2584,14 @@ void main() {
     v.anim?.mixer.stopAllAction();
     v.group.traverse((o) => {
       if (o.userData.shared) return;
-      const mesh = o as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
-      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else mat?.dispose();
+      const obj = o as THREE.Mesh & THREE.Sprite;
+      if (obj.geometry && !obj.geometry.userData.shared) obj.geometry.dispose();
+      const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) {
+        for (const m of mat) if (!m.userData.shared) m.dispose();
+      } else if (mat && !mat.userData.shared) {
+        mat.dispose();
+      }
     });
   }
 
@@ -1449,34 +2637,33 @@ void main() {
   }
 
   private startLoops(a: AnimState): void {
-    const lower = a.lower.get('Idle');
-    if (lower) {
-      lower.reset().play();
-      a.lowerAction = lower;
-      a.lowerClip = 'Idle';
-    }
-    const upper = a.upper.get('Idle');
-    if (upper) {
-      upper.reset().play();
-      a.upperAction = upper;
-      a.upperClip = 'Idle';
-    }
+    for (const action of a.loops.values()) action.stop();
+    a.loopAction = null;
+    a.loopOut = false;
+    const idle = a.loops.get(IDLE_CLIP) ?? a.loops.values().next().value ?? null;
+    if (!idle) return;
+    idle.reset().setLoop(THREE.LoopRepeat, Infinity).setEffectiveWeight(1).play();
+    a.loopAction = idle;
   }
 
-  /** Respawn reset: stop the death/finished actions so both locomotion layers restart clean. */
   private resetLayers(a: AnimState): void {
-    for (const action of a.lower.values()) action.stop();
-    for (const action of a.upper.values()) action.stop();
     for (const action of a.oneShots.values()) action.stop();
-    a.flinch?.stop();
     a.death?.stop();
-    a.flinchDone = false;
+    a.loopAction = null;
+    a.loopOut = false;
     a.oneShot = null;
-    a.lowerAction = null;
-    a.lowerClip = '';
-    a.upperAction = null;
-    a.upperClip = '';
     a.lastT = 0;
+    a.velX = 0;
+    a.velZ = 0;
+    a.moveClip = IDLE_CLIP;
+    a.moveAt = 0;
+    a.animScale = 1;
+    a.yaw = 0;
+    a.lean = 0;
+    a.castAbility = '';
+    a.castPhase = '';
+    a.castClip = '';
+    a.spinAngle = 0;
     this.startLoops(a);
   }
 
@@ -1484,17 +2671,14 @@ void main() {
     const a = v.anim!;
     a.mixer.update(dt);
 
-    // "finished" fires inside mixer.update; stopping the flinch there would deactivate an
-    // action while the mixer iterates its active list, so stop it once update has returned.
-    if (a.flinchDone) {
-      a.flinchDone = false;
-      a.flinch?.stop();
-    }
-
     if (!pose.alive) {
       if (!a.dead) {
         a.dead = true;
         this.playDeath(v);
+      }
+      if (v.model) {
+        v.model.rotation.set(0, 0, 0);
+        v.model.position.y = a.baseY;
       }
       return;
     }
@@ -1505,71 +2689,181 @@ void main() {
     }
 
     const now = performance.now();
-    const span = Math.max(0.001, (now - a.lastT) / 1000);
+    const first = a.lastT === 0;
+    const span = Math.min(0.1, Math.max(0.001, (now - a.lastT) / 1000));
     const dx = pose.x - a.lastX;
     const dz = pose.z - a.lastZ;
-    const speed = a.lastT > 0 ? Math.hypot(dx, dz) / span : 0;
+    // Frame-to-frame deltas are noisy (prediction corrections, hitches), so
+    // drive the locomotion state from an EMA of world velocity.
+    if (!first) {
+      const k = 1 - Math.exp(-16 * span);
+      a.velX += (dx / span - a.velX) * k;
+      a.velZ += (dz / span - a.velZ) * k;
+    }
     a.lastX = pose.x;
     a.lastZ = pose.z;
     a.lastT = now;
 
-    // Movement in the character's local frame: +Z is forward, +X is right.
+    const speed = Math.hypot(a.velX, a.velZ);
     const sin = Math.sin(pose.yaw);
     const cos = Math.cos(pose.yaw);
-    const localZ = (dx * sin + dz * cos) / span;
-    const localX = (dx * cos - dz * sin) / span;
+    const localZ = a.velX * sin + a.velZ * cos;
 
-    let clip = 'Idle';
-    if (speed >= 0.55) {
-      if (localZ < -0.35) clip = 'Walking_Backwards';
-      else if (localX > 0.35) clip = 'Running_Strafe_Right';
-      else if (localX < -0.35) clip = 'Running_Strafe_Left';
-      else clip = 'Running_A';
+    // The sim turns the whole character toward movement, so the only
+    // directional case left is slow backwards motion.
+    const moving = speed >= (a.moveClip === IDLE_CLIP ? 0.7 : 0.35);
+    let clip = IDLE_CLIP;
+    if (moving) {
+      const backward = localZ < -0.35;
+      if (backward && speed < 2.6) clip = 'Walk_Loop';
+      else if (speed >= 4.6) clip = 'Sprint_Loop';
+      else clip = 'Jog_Fwd_Loop';
+
+      // Short hold keeps the loop from flapping around the speed thresholds.
+      if (now - a.moveAt < 160 && a.moveClip !== IDLE_CLIP) {
+        const ok =
+          a.moveClip === 'Walk_Loop'
+            ? backward && speed < 3.2
+            : a.moveClip === 'Sprint_Loop'
+              ? speed > 3.9
+              : !backward && speed < 5.3;
+        if (ok) clip = a.moveClip;
+      }
+    }
+    if (clip !== a.moveClip) {
+      a.moveClip = clip;
+      a.moveAt = now;
     }
 
-    const base = Math.min(1.7, Math.max(0.7, speed / 4.5));
-    // Backpedal steps read better slightly faster than the raw speed match.
-    const timeScale =
-      clip === 'Walking_Backwards' ? Math.min(1.7, base * 1.4) : base;
+    const nominal = LOOP_SPEED[clip] ?? 1;
+    const targetScale = clip === IDLE_CLIP ? 1 : Math.min(1.8, Math.max(0.6, speed / nominal));
+    a.animScale += (targetScale - a.animScale) * (1 - Math.exp(-10 * span));
 
-    this.lowerTo(v, clip);
-    if (a.lowerAction) a.lowerAction.timeScale = timeScale;
+    // Lean into sharp turns; the model yaw itself belongs to the sim.
+    let dyaw = pose.yaw - a.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    a.yaw = pose.yaw;
+    const leanTarget = first
+      ? 0
+      : Math.min(0.3, Math.max(-0.3, -(dyaw / span) * Math.min(speed, 6) * 0.012));
+    a.lean += (leanTarget - a.lean) * (1 - Math.exp(-12 * span));
+    if (v.model) v.model.rotation.z = Math.abs(a.lean) > 0.001 ? a.lean : 0;
 
-    // Cast/basic one-shots own the upper body; the leg loop keeps running underneath.
-    if (!a.oneShot) {
-      this.upperTo(v, clip);
-      if (a.upperAction) a.upperAction.timeScale = timeScale;
-    }
+    if (!a.oneShot) this.loopTo(v, clip);
+    if (a.loopAction) a.loopAction.timeScale = a.animScale;
+
+    this.castAnim(v, pose, dt);
   }
 
-  private lowerTo(v: PlayerVisual, clip: string): void {
-    const a = v.anim!;
-    if (a.lowerClip === clip) return;
-    const next = a.lower.get(clip);
-    if (!next) return;
-    next.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.15).play();
-    if (a.lowerAction && a.lowerAction !== next) a.lowerAction.fadeOut(0.15);
-    a.lowerAction = next;
-    a.lowerClip = clip;
-  }
-
-  private upperTo(v: PlayerVisual, clip: string): void {
-    const a = v.anim!;
-    if (a.upperClip === clip) return;
-    const next = a.upper.get(clip);
-    if (!next) return;
-    next.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.15).play();
-    if (a.upperAction && a.upperAction !== next) a.upperAction.fadeOut(0.15);
-    a.upperAction = next;
-    a.upperClip = clip;
-  }
-
-  /** Additive upper-body hit reaction; it layers on top of loops and one-shots. */
-  private flinch(v: PlayerVisual): void {
+  private castAnim(v: PlayerVisual, pose: Pose, dt: number): void {
     const a = v.anim;
-    if (!a || !a.flinch || a.dead) return;
-    a.flinchDone = false;
-    a.flinch.reset().setLoop(THREE.LoopOnce, 1).setEffectiveWeight(1).play();
+    const model = v.model;
+    const cast = pose.cast;
+    if (!a) return;
+
+    if (!cast) {
+      if (a.castAbility) {
+        a.castAbility = '';
+        a.castPhase = '';
+        if (a.oneShot && a.castClip) {
+          const castAction = a.oneShots.get(a.castClip);
+          if (castAction && a.oneShot === castAction) this.stopOneShot(v);
+        }
+        a.castClip = '';
+      }
+      if (model) {
+        if (model.rotation.y !== 0) model.rotation.y = 0;
+        if (model.position.y !== a.baseY) model.position.y = a.baseY;
+      }
+      a.spinAngle = 0;
+      return;
+    }
+
+    const def = this.defOf(cast.ability);
+    if (a.castAbility !== cast.ability) {
+      a.castAbility = cast.ability;
+      a.castPhase = '';
+      a.castClip = '';
+    }
+    if (a.castPhase !== cast.phase) {
+      a.castPhase = cast.phase;
+      const basic = cast.slot === -1;
+      const steps = def?.anim.steps;
+      const step = cast.step ?? 0;
+      const stepClip =
+        steps && steps.length > 0
+          ? steps[((step % steps.length) + steps.length) % steps.length]
+          : def?.anim.windup;
+      // Basics resolve the whole combo step from `steps`; skills map windup
+      // and active separately. Recovery never restarts a clip.
+      let clip: string | undefined;
+      if (basic) {
+        if (cast.phase === 'windup' || (cast.phase === 'active' && !a.castClip)) clip = stepClip;
+      } else if (cast.phase === 'windup') {
+        clip = def?.anim.windup;
+      } else if (cast.phase === 'active') {
+        clip = def?.anim.active;
+      }
+      if (clip) {
+        this.playOneShot(v, clip);
+        a.castClip = clip;
+        // Play the swing inside its phase instead of letting a long clip get
+        // cut off at active; that mismatch read as a delayed, mushy attack.
+        if (def) {
+          const phaseSec = phaseTicks(def, cast.phase) / TICK_RATE;
+          const action = a.oneShots.get(clip);
+          if (action && phaseSec > 0.02) {
+            action.timeScale = Math.min(2.4, Math.max(0.9, action.getClip().duration / phaseSec));
+          }
+        }
+      } else if (!basic && cast.phase === 'active' && a.castClip) {
+        this.stopOneShot(v);
+        a.castClip = '';
+      }
+    }
+
+    if (!model || !def) return;
+    if (cast.phase === 'active') {
+      if (def.anim.spin) {
+        a.spinAngle += ((def.anim.spin * Math.PI) / 180) * dt;
+        model.rotation.y = a.spinAngle % (Math.PI * 2);
+      }
+      if (def.anim.arc) {
+        const total = phaseTicks(def, 'active');
+        const progress = Math.min(1, Math.max(0, 1 - cast.ticks / total));
+        model.position.y = a.baseY + def.anim.arc * Math.sin(Math.PI * progress);
+      }
+    } else {
+      if (model.rotation.y !== 0) model.rotation.y = 0;
+      if (model.position.y !== a.baseY) model.position.y = a.baseY;
+      a.spinAngle = 0;
+    }
+  }
+
+  private loopTo(v: PlayerVisual, clip: string): void {
+    const a = v.anim;
+    if (!a) return;
+    const next = a.loops.get(clip) ?? a.loops.get(IDLE_CLIP) ?? null;
+    if (!next) return;
+    if (a.loopAction === next) {
+      if (a.loopOut) {
+        a.loopOut = false;
+        next.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(CROSS).play();
+      }
+      return;
+    }
+    const prev = a.loopAction;
+    next.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(CROSS).play();
+    if (prev && prev !== next) prev.fadeOut(CROSS);
+    a.loopAction = next;
+    a.loopOut = false;
+  }
+
+  private flinch(v: PlayerVisual, heavy = false): void {
+    const a = v.anim;
+    if (!a || a.dead) return;
+    this.playOneShot(v, heavy ? HIT_HEAVY_CLIP : HIT_CLIP);
   }
 
   private playOneShot(v: PlayerVisual, clip: string): void {
@@ -1578,43 +2872,47 @@ void main() {
     const next = a.oneShots.get(clip);
     if (!next) return;
     if (a.oneShot === next && next.isRunning()) return;
-    if (a.oneShot && a.oneShot !== next) a.oneShot.fadeOut(0.08);
-    // The one-shot replaces only the upper locomotion layer; legs keep their loop.
-    if (a.upperAction) {
-      a.upperAction.fadeOut(0.08);
-      a.upperAction = null;
-      a.upperClip = '';
+    if (a.oneShot && a.oneShot !== next) a.oneShot.fadeOut(CROSS);
+    if (a.loopAction && !a.loopOut) {
+      a.loopAction.fadeOut(CROSS);
+      a.loopOut = true;
     }
-    next.reset().setLoop(THREE.LoopOnce, 1).fadeIn(0.08).play();
+    next.reset().setLoop(THREE.LoopOnce, 1);
     next.clampWhenFinished = false;
+    next.timeScale = 1;
+    next.fadeIn(CROSS).play();
     a.oneShot = next;
+  }
+
+  private stopOneShot(v: PlayerVisual): void {
+    const a = v.anim;
+    if (!a) return;
+    if (a.oneShot) {
+      a.oneShot.fadeOut(CROSS);
+      a.oneShot = null;
+    }
   }
 
   private playDeath(v: PlayerVisual): void {
     const a = v.anim;
     if (!a) return;
-    if (a.lowerAction) {
-      a.lowerAction.fadeOut(0.12);
-      a.lowerAction = null;
+    if (a.loopAction) {
+      a.loopAction.fadeOut(CROSS);
+      a.loopAction = null;
     }
-    if (a.upperAction) {
-      a.upperAction.fadeOut(0.12);
-      a.upperAction = null;
-    }
-    a.lowerClip = '';
-    a.upperClip = '';
+    a.loopOut = false;
     if (a.oneShot) {
-      a.oneShot.fadeOut(0.12);
+      a.oneShot.fadeOut(CROSS);
       a.oneShot = null;
     }
-    if (a.flinch?.isRunning()) a.flinch.fadeOut(0.12);
     const next = a.death;
     if (!next) return;
-    next.reset().setLoop(THREE.LoopOnce, 1).fadeIn(0.12).play();
     next.clampWhenFinished = true;
+    next.timeScale = 1;
+    next.reset().setLoop(THREE.LoopOnce, 1).fadeIn(CROSS).play();
   }
 
-  private hitAnimAt(x: number, z: number): void {
+  private hitAnimAt(x: number, z: number, heavy = false): void {
     let best: PlayerVisual | null = null;
     let bd = 1.5;
     for (const v of this.meshes.values()) {
@@ -1625,29 +2923,277 @@ void main() {
         best = v;
       }
     }
-    if (best) this.flinch(best);
+    if (best) this.flinch(best, heavy);
   }
 
-  attack(kit: string): void {
-    const v = this.meshes.get(this.localId);
-    if (!v?.anim) return;
-    this.playOneShot(v, BASIC_CLIP[kit] ?? 'Spellcast_Shoot');
+  private castTelegraph(
+    v: PlayerVisual,
+    def: CastDef | null,
+    cast: NonNullable<Pose['cast']>,
+    pose: Pose,
+    enemy: boolean,
+    now: number,
+  ): void {
+    const hit = def?.hits[0];
+    const activeDebug = this.hitboxDebug && cast.phase === 'active';
+    const show = enemy && cast.phase === 'windup';
+    const color = activeDebug ? 0xff3bff : def ? this.colorOf(cast.ability) : 0xffffff;
+    const alpha = activeDebug ? 0.3 : 0.24 + Math.sin(now * 0.012) * 0.06;
+
+    v.tRing.visible = false;
+    v.tSector.visible = false;
+    v.tLine.visible = false;
+    if (!hit || (!show && !activeDebug)) return;
+
+    v.tRingMat.color.setHex(color);
+    v.tSectorMat.color.setHex(color);
+    v.tLineMat.color.setHex(color);
+    v.tRingMat.opacity = alpha;
+    v.tSectorMat.opacity = alpha;
+    v.tLineMat.opacity = alpha;
+
+    // The cast snapshot owns the aim; only direction shapes stay anchored to
+    // the moving caster. Direction comes from the unit vector the sim saved.
+    const directional = !def || !('cast' in def) || def.cast === 'direction';
+    const ox = directional ? pose.x : cast.x;
+    const oz = directional ? pose.z : cast.z;
+    const yaw = Math.atan2(cast.dx, cast.dz);
+    if (hit.shape === 'cone') {
+      v.tSector.visible = true;
+      const angle = hit.angle ?? 90;
+      if (v.tSector.geometry !== this.sector(angle)) v.tSector.geometry = this.sector(angle);
+      v.tSector.position.set(ox, 0.06, oz);
+      v.tSector.rotation.y = directional ? yaw : Math.atan2(cast.x - pose.x, cast.z - pose.z);
+      v.tSector.scale.set(hit.radius ?? 2, 1, hit.radius ?? 2);
+      return;
+    }
+    if (hit.shape === 'line') {
+      const length = hit.length ?? 6;
+      const width = (hit.width ?? 1) / 2;
+      v.tLine.visible = true;
+      v.tLine.position.set(
+        ox + Math.sin(yaw) * (length / 2),
+        0.06,
+        oz + Math.cos(yaw) * (length / 2),
+      );
+      v.tLine.rotation.set(Math.PI / 2, 0, -yaw);
+      v.tLine.scale.set(width, length / 2, 1);
+      return;
+    }
+    if (hit.shape === 'projectile') {
+      const length = hit.range ?? 6;
+      const width = (hit.width ?? 1) / 2;
+      v.tLine.visible = true;
+      v.tLine.position.set(
+        ox + Math.sin(yaw) * (length / 2),
+        0.06,
+        oz + Math.cos(yaw) * (length / 2),
+      );
+      v.tLine.rotation.set(Math.PI / 2, 0, -yaw);
+      v.tLine.scale.set(width, length / 2, 1);
+      return;
+    }
+    v.tRing.visible = true;
+    v.tRing.position.set(directional ? pose.x : cast.x, 0.06, directional ? pose.z : cast.z);
+    v.tRing.scale.setScalar(Math.max(0.4, hit.radius ?? 0.9));
   }
 
-  /** Plays the attack/cast one-shot on a remote player's model, if one exists. */
-  remoteAction(ownerId: string, kind: 'basic' | 'cast', slot: number, kit: string): void {
-    const v = this.meshes.get(ownerId);
-    if (!v?.anim) return;
-    const clip =
-      kind === 'basic'
-        ? BASIC_CLIP[kit] ?? 'Spellcast_Shoot'
-        : CAST_CLIP[slot] ?? 'Spellcast_Shoot';
-    this.playOneShot(v, clip);
+  private castBar(v: PlayerVisual, cast: NonNullable<Pose['cast']>, def: CastDef | null): void {
+    if (!def) {
+      v.barBg.visible = false;
+      v.barFill.visible = false;
+      return;
+    }
+    const total = phaseTicks(def, cast.phase);
+    const progress = Math.min(1, Math.max(0, 1 - cast.ticks / total));
+    const full = v.barY + 0.95;
+    v.barBg.visible = true;
+    v.barFill.visible = true;
+    v.barBg.position.y = full;
+    v.barFill.position.y = full;
+    v.barBg.scale.set(2.2, 0.18, 1);
+    this.tmpColor.setHex(this.colorOf(cast.ability)).lerp(WHITE_COLOR, 0.45);
+    v.barFillMat.color.copy(this.tmpColor);
+    v.barFill.scale.set(2.0 * Math.max(0.04, progress), 0.1, 1);
+    v.barFill.position.x = -(1 - progress) * 1.0;
+  }
+
+  private updateCast(v: PlayerVisual, id: string, pose: Pose, now: number): void {
+    const cast = pose.cast;
+    if (!cast) {
+      if (v.castPhase) {
+        v.castPhase = '';
+        v.castFxAbility = '';
+        v.lastCastAbility = '';
+        v.barBg.visible = false;
+        v.barFill.visible = false;
+        v.tRing.visible = false;
+        v.tSector.visible = false;
+        v.tLine.visible = false;
+      }
+      return;
+    }
+    const def = this.defOf(cast.ability);
+    if (v.lastCastAbility !== cast.ability) {
+      this.beginCast(v, cast.ability, pose.x, pose.z, pose.yaw, now, true);
+    }
+    if (cast.phase === 'active' && v.castPhase !== 'active' && def) {
+      this.castActiveFx(v, def, cast.ability, pose);
+    }
+    v.castPhase = cast.phase;
+    this.castTelegraph(v, def, cast, pose, id !== this.localId, now);
+    this.castBar(v, cast, def);
+  }
+
+  private updateSustain(v: PlayerVisual, pose: Pose, dt: number): void {
+    const kit = pose.kit;
+    const alive = pose.alive;
+
+    const shieldOn = alive && pose.shield > 0;
+    v.shield.visible = shieldOn;
+    v.phantoms.visible = shieldOn && kit === 'thai_hu_kiem_tong';
+    if (shieldOn) {
+      (v.shield.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
+        0.55 + Math.sin(performance.now() * 0.006) * 0.15;
+      v.phantoms.rotation.y += dt * 1.8;
+    }
+    if (v.shieldWas > 0 && pose.shield === 0 && alive) {
+      this.waves.spawn(pose.x, pose.z, 0x9fdcff, 1.2, 2.2, 0.35, 0.7);
+      this.fx.burst(pose.x, 0.9, pose.z, {
+        count: 16,
+        color: 0xdff4ff,
+        speed: 5,
+        life: 0.4,
+        size: 0.4,
+        gravity: 5,
+        up: 0.8,
+      });
+    }
+    v.shieldWas = pose.shield;
+
+    const bellOn = alive && pose.dr && kit === 'ham_son_chuy_mon';
+    v.bell.visible = bellOn;
+    v.bellRim.visible = bellOn;
+    if (bellOn) {
+      (v.bell.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
+        0.7 + Math.sin(performance.now() * 0.004) * 0.1;
+      v.sustainT -= dt;
+      if (v.sustainT <= 0) {
+        v.sustainT = 0.13;
+        this.fx.burst(pose.x + (Math.random() - 0.5) * 2.4, 0.2, pose.z + (Math.random() - 0.5) * 2.4, {
+          count: 1,
+          color: 0xffd27a,
+          speed: 0.4,
+          life: 0.6,
+          size: 0.32,
+          gravity: -1.4,
+        });
+      }
+    }
+    if (!v.domeWas && bellOn) {
+      this.waves.spawn(pose.x, pose.z, 0xffd27a, 0.8, 2.2, 0.35, 0.7);
+      this.dust.burst(pose.x, 0.4, pose.z, {
+        count: 8,
+        color: 0x9c8a6a,
+        speed: 2.4,
+        life: 0.5,
+        size: 0.8,
+        gravity: 1.2,
+        up: 0.3,
+      });
+    }
+    v.domeWas = bellOn;
+
+    const drunkOn = alive && pose.evading && kit === 'xich_diem_long_bang';
+    if (drunkOn && !v.evadeWas) this.drunkFx(pose.x, pose.z, pose.yaw);
+    v.drunkAura.visible = drunkOn;
+    if (drunkOn) {
+      const mat = v.drunkAura.material as THREE.ShaderMaterial;
+      mat.uniforms.uAlpha.value = 0.7 + Math.sin(performance.now() * 0.008) * 0.2;
+      v.drunkAura.rotation.y += dt * 1.4;
+      v.drunkAura.scale.setScalar(1 + Math.sin(performance.now() * 0.006) * 0.06);
+      v.sustainT -= dt;
+      if (v.sustainT <= 0) {
+        v.sustainT = 0.6;
+        this.spawnButterflies(pose.x, pose.z, 2);
+        this.fx.burst(pose.x + (Math.random() - 0.5) * 1.2, 1.2, pose.z + (Math.random() - 0.5) * 1.2, {
+          count: 1,
+          color: 0xffb057,
+          speed: 0.5,
+          life: 0.5,
+          size: 0.24,
+          gravity: -0.6,
+        });
+      }
+    }
+    v.evadeWas = drunkOn;
+
+    const whirlOn =
+      alive &&
+      kit === 'ham_son_chuy_mon' &&
+      pose.cast?.ability === 'hammer_whirl' &&
+      pose.cast.phase === 'active';
+    if (v.whirl || whirlOn) {
+      const group = this.ensureWhirl(v);
+      group.visible = whirlOn;
+      if (whirlOn) {
+        group.rotation.y += dt * 9;
+        v.sustainT -= dt;
+        if (v.sustainT <= 0) {
+          v.sustainT = 0.045;
+          this.dust.pull(pose.x, 0.4, pose.z, 2.6, 4, 0x9c8a6a, 0.8, 0.4, 5);
+          this.fx.burst(pose.x, 0.9, pose.z, {
+            count: 2,
+            color: 0xff7a3d,
+            speed: 2.8,
+            life: 0.3,
+            size: 0.32,
+            gravity: 0,
+            up: 0.3,
+          });
+          const spin = performance.now() * 0.009;
+          for (let n = 0; n < 2; n++) {
+            const base = spin + n * Math.PI;
+            this.strips.add(
+              pose.x + Math.cos(base) * 1.1,
+              0.35 + n * 0.5,
+              pose.z + Math.sin(base) * 1.1,
+              pose.x + Math.cos(base + 0.8) * 2.5,
+              0.85 + n * 0.5,
+              pose.z + Math.sin(base + 0.8) * 2.5,
+              n === 0 ? 0xff7a3d : 0xffd27a,
+              0.85,
+              0.12,
+            );
+          }
+        }
+      }
+    }
   }
 
   private paint(id: string, v: PlayerVisual, pose: Pose, dt: number): void {
-    v.group.position.set(pose.x, 0, pose.z);
+    const now = performance.now();
+    let kx = 0;
+    let kz = 0;
+    if (v.knockAt > 0) {
+      const f = 1 - (now - v.knockAt) / 120;
+      if (f > 0) {
+        kx = v.knockX * f;
+        kz = v.knockZ * f;
+      } else {
+        v.knockAt = 0;
+      }
+    }
+    v.group.position.set(pose.x + kx, 0, pose.z + kz);
     v.group.rotation.y = pose.yaw;
+    v.combo = pose.combo;
+
+    if (v.flashUntil > now) {
+      v.flashFx.visible = true;
+      v.flashMat.opacity = Math.min(1, (v.flashUntil - now) / Math.max(1, v.flashDur));
+    } else {
+      v.flashFx.visible = false;
+    }
 
     if (v.body) {
       const bodyMat = v.body.material as THREE.MeshLambertMaterial;
@@ -1656,35 +3202,39 @@ void main() {
     }
     if (v.nose) v.nose.visible = pose.alive;
 
-    v.shield.visible = pose.alive && pose.shield > 0;
-    v.dome.visible = pose.alive && pose.domeTicks > 0;
     if (v.ring) v.ring.visible = pose.alive;
 
-    const nowMs = performance.now();
-    if (v.shield.visible) {
-      (v.shield.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
-        0.6 + Math.sin(nowMs * 0.006) * 0.15;
-    }
-    if (v.dome.visible) {
-      (v.dome.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
-        0.4 + Math.sin(nowMs * 0.004) * 0.1;
+    if (v.statusRing) {
+      let color = 0;
+      let label = '';
+      if (pose.alive && pose.stunned) {
+        color = 0xffffff;
+        label = 'CHOÁNG';
+      } else if (pose.alive && pose.rooted) {
+        color = 0x51f28a;
+        label = 'ĐỊNH';
+      } else if (pose.alive && pose.dr) color = 0xffd27a;
+      else if (pose.alive && pose.wounded) color = 0xff4d4d;
+      else if (pose.alive && pose.slowed) color = 0x6fb7ff;
+      v.statusRing.visible = color !== 0;
+      if (color !== 0) {
+        const mat = v.statusRing.material as THREE.MeshBasicMaterial;
+        if (mat.color.getHex() !== color) mat.color.setHex(color);
+        mat.opacity = 0.38 + Math.sin(now * 0.0045 + pose.x + pose.z) * 0.16;
+      }
+      if (label !== v.statusLabel) {
+        v.statusLabel = label;
+        v.statusTextMat.map = label
+          ? this.statusTexture(label, label === 'CHOÁNG' ? '#ffffff' : '#b8ffd0')
+          : null;
+        v.statusTextMat.needsUpdate = true;
+      }
+      v.statusText.visible = label !== '';
+      if (label) v.statusText.position.y = v.barY + 0.55 + Math.sin(now * 0.006) * 0.06;
     }
 
-    if (v.statusRing) {
-      const active = pose.alive && (pose.marked || pose.burnStacks > 0 || pose.sunder);
-      v.statusRing.visible = active;
-      if (active) {
-        const mat = v.statusRing.material as THREE.MeshBasicMaterial;
-        const color = pose.marked
-          ? 0xb07cff
-          : pose.burnStacks > 0
-            ? 0xff7a3d
-            : 0xffd27a;
-        if (mat.color.getHex() !== color) mat.color.setHex(color);
-        const pulse = Math.sin(nowMs * 0.0045 + pose.x * 0.7 + pose.z * 0.7);
-        mat.opacity = 0.42 + pulse * 0.16;
-      }
-    }
+    this.updateSustain(v, pose, dt);
+    this.updateCast(v, id, pose, now);
 
     const frac = pose.maxHp > 0 ? Math.max(0, Math.min(1, pose.hp / pose.maxHp)) : 0;
     if (v.barIndex >= 0) {
@@ -1722,124 +3272,601 @@ void main() {
     if (v.anim) this.animate(v, pose, dt);
   }
 
-  private aoeImpact(x: number, z: number, radius: number, color: number): void {
-    this.waves.spawn(x, z, color, radius * 0.35, radius * 1.05, 0.45, 0.6);
-    this.fx.burst(x, 0.7, z, {
-      count: 16,
-      color,
-      speed: 7,
-      life: 0.45,
-      size: 0.55,
-      gravity: 9,
-      up: 1.4,
-    });
-    this.dust.burst(x, 0.5, z, {
-      count: 9,
-      color: 0x7a8796,
-      speed: 3,
-      life: 0.6,
-      size: 1,
-      gravity: 1.2,
-      up: 0.4,
-    });
-    this.shakeAt(x, z, 0.12);
+  private spawnEffect(id: number, pose: EffectPose): EffectVisual {
+    const root = new THREE.Group();
+    root.position.set(pose.x, 0, pose.z);
+    const v: EffectVisual = {
+      id,
+      root,
+      ability: pose.ability,
+      kind: pose.kind,
+      color: this.colorOf(pose.ability),
+      x: pose.x,
+      z: pose.z,
+      px: pose.x,
+      pz: pose.z,
+      vx: pose.vx,
+      vz: pose.vz,
+      radius: pose.radius,
+      delay: pose.delay,
+      initialDelay: pose.delay,
+      trail: 0,
+      impacted: false,
+      late: false,
+      mesh: null,
+      sprites: null,
+      wings: null,
+    };
+    if (pose.kind === 'projectile') this.buildProjectile(v, pose);
+    else if (pose.kind === 'burst') {
+      if (pose.ability === 'sword_twin_burst') {
+        const key = `${pose.owner}:twin`;
+        const seq = this.twinSeq.get(key) ?? 0;
+        this.twinSeq.set(key, seq + 1);
+        v.late = seq % 2 === 1;
+      }
+      this.buildBurst(v, pose);
+    } else this.buildField(v, pose);
+    this.scene.add(root);
+    this.effects.set(id, v);
+    return v;
   }
 
-  private paintEffects(effects: Map<number, EffectPose>): void {
-    const now = performance.now() / 1000;
+  private effectMaterial(color: number, opacity = 0.9): THREE.MeshBasicMaterial {
+    return new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+  }
 
-    for (const [id, e] of effects) {
-      let v = this.effects.get(id);
-      if (!v) {
-        const color = effectColor(e.kit, e.slot);
-        if (e.kind === 'projectile') {
-          const mat = new THREE.MeshBasicMaterial({ color });
-          const mesh = new THREE.Mesh(this.projGeo, mat);
-          this.scene.add(mesh);
-          v = {
-            mesh,
-            mat,
-            kind: e.kind,
-            color,
-            x: e.x,
-            z: e.z,
-            radius: 0,
-            delay: 0,
-            impacted: false,
-          };
-        } else {
-          const mat = new THREE.MeshBasicMaterial({
-            map: this.ringTex,
-            color,
+  private effectGlow(color: number, size: number, opacity = 0.8): THREE.Sprite {
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.softTex,
+        color,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    sprite.scale.setScalar(size);
+    return sprite;
+  }
+
+  private buildProjectile(v: EffectVisual, pose: EffectPose): void {
+    if (pose.ability === 'fire_dragon_fan') {
+      const wingMat = this.effectMaterial(0xff4d1a, 0.7);
+      const wingL = new THREE.Mesh(GEO.wing, wingMat);
+      wingL.rotation.x = -Math.PI / 2;
+      wingL.rotation.z = 0.5;
+      wingL.position.set(-0.55, 0.02, 0.05);
+      wingL.scale.set(1.1, 0.8, 1);
+      const wingR = new THREE.Mesh(GEO.wing, wingMat);
+      wingR.rotation.x = -Math.PI / 2;
+      wingR.rotation.z = -0.5;
+      wingR.position.set(0.55, 0.02, 0.05);
+      wingR.scale.set(1.1, 0.8, 1);
+      v.root.add(wingL, wingR);
+      v.wings = [wingL, wingR];
+      const sprites: THREE.Sprite[] = [];
+      for (let i = 0; i < 7; i++) {
+        const sprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.softTex,
+            color: i === 0 ? 0xffd27a : i < 3 ? 0xff9a3d : i < 5 ? v.color : 0xd7261e,
             transparent: true,
-            opacity: 0.8,
+            opacity: 0.95 - i * 0.08,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
-            side: THREE.DoubleSide,
-          });
-          const mesh = new THREE.Mesh(this.discGeo, mat);
-          mesh.rotation.x = -Math.PI / 2;
-          mesh.position.y = 0.07;
-          this.scene.add(mesh);
-          v = {
-            mesh,
-            mat,
-            kind: e.kind,
-            color,
-            x: e.x,
-            z: e.z,
-            radius: e.radius,
-            delay: e.delay,
-            impacted: false,
-          };
-          if (e.delay <= 0) {
-            this.aoeImpact(e.x, e.z, e.radius, color);
-            v.impacted = true;
-          }
-        }
-        this.effects.set(id, v);
+          }),
+        );
+        sprite.scale.setScalar(0.7 - i * 0.075);
+        v.root.add(sprite);
+        sprites.push(sprite);
       }
-
-      v.x = e.x;
-      v.z = e.z;
-
-      if (e.kind === 'projectile') {
-        v.mesh.position.set(e.x, 0.9, e.z);
-        if (Math.random() < 0.7) this.fx.trail(e.x, 0.9, e.z, v.color, 0.34);
-      } else {
-        v.radius = e.radius;
-        v.delay = e.delay;
-        if (!v.impacted && e.delay <= 0) {
-          this.aoeImpact(e.x, e.z, e.radius, v.color);
-          v.impacted = true;
-        }
-        v.mesh.position.set(e.x, 0.07, e.z);
-        v.mesh.scale.setScalar(e.radius / 0.8);
-        v.mat.opacity = e.delay > 0 ? 0.45 + 0.3 * Math.sin(now * 12) : 0.85;
-      }
+      v.sprites = sprites;
+      v.root.position.y = 1.0;
+      return;
     }
 
-    for (const [id, v] of this.effects) {
-      if (effects.has(id)) continue;
-      this.scene.remove(v.mesh);
-      v.mat.dispose();
-      this.effects.delete(id);
+    if (pose.ability === 'sword_flying_blade') {
+      const sword = buildSwordProp();
+      sword.scale.setScalar(1.45);
+      v.root.add(sword);
+      v.mesh = sword;
+      const glow = this.effectGlow(0xdff4ff, 2.2, 0.6);
+      v.root.add(glow);
+      v.root.position.y = 1.05;
+      return;
+    }
 
-      if (v.kind === 'aoe') {
-        if (!v.impacted && v.delay <= 0 && v.radius > 0) {
-          this.aoeImpact(v.x, v.z, v.radius, v.color);
+    if (pose.ability === 'sword_basic') {
+      const mesh = new THREE.Mesh(GEO.crescent, this.effectMaterial(0xdff4ff, 0.95));
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.rotation.z = -Math.PI / 2;
+      mesh.scale.setScalar(Math.max(0.8, pose.radius));
+      v.root.add(mesh);
+      v.mesh = mesh;
+      const glow = this.effectGlow(0x9fdcff, 1.6, 0.55);
+      v.root.add(glow);
+      v.root.position.y = 0.9;
+      return;
+    }
+
+    const mesh = new THREE.Mesh(GEO.sphere, this.effectMaterial(v.color));
+    mesh.scale.setScalar(Math.max(0.6, pose.radius / 0.35));
+    v.root.add(mesh);
+    v.mesh = mesh;
+    v.root.add(this.effectGlow(v.color, 2.0, 0.7));
+    v.root.position.y = 0.95;
+  }
+
+  private buildBurst(v: EffectVisual, pose: EffectPose): void {
+    const def = this.defOf(pose.ability);
+    const hit = def?.hits[0];
+    if (pose.ability === 'sword_flying_blade') {
+      const sword = buildSwordProp();
+      sword.scale.setScalar(1.7);
+      const holder = new THREE.Group();
+      holder.add(sword);
+      holder.position.y = 3;
+      v.root.add(holder);
+      v.mesh = holder;
+      this.groundRings.spawn(pose.x, pose.z, 0.5, pose.radius, v.color, 0.65, 0.5);
+      return;
+    }
+    if (pose.ability === 'sword_twin_burst') {
+      const mat = this.effectMaterial(v.color, 0.6);
+      mat.map = this.runeTex;
+      const mesh = new THREE.Mesh(GEO.disc, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.08;
+      mesh.scale.setScalar(pose.radius);
+      v.root.add(mesh);
+      v.mesh = mesh;
+      this.groundRunes.spawn(pose.x, pose.z, pose.radius * 0.9, pose.radius, v.color, 0.8, 0.55);
+      return;
+    }
+    if (pose.ability === 'fire_bind') {
+      this.groundRunes.spawn(pose.x, pose.z, 0.5, 0.9, v.color, 0.7, 0.6);
+      return;
+    }
+    if (pose.ability === 'fire_field') {
+      this.groundRunes.spawn(pose.x, pose.z, pose.radius * 0.85, pose.radius, v.color, 0.75, 0.5);
+      this.groundCracks.spawn(pose.x, pose.z, pose.radius * 0.9, pose.radius, 0xff3b1f, 0.7, 0.6);
+      return;
+    }
+    if (hit?.shape === 'circle') {
+      this.groundRings.spawn(pose.x, pose.z, pose.radius * 0.65, pose.radius, v.color, 0.5, 0.35);
+    }
+  }
+
+  private buildField(v: EffectVisual, pose: EffectPose): void {
+    const rune = this.effectMaterial(v.color, 0.5);
+    rune.map = this.runeTex;
+    const disc = new THREE.Mesh(GEO.disc, rune);
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = 0.085;
+    disc.scale.setScalar(pose.radius);
+    v.root.add(disc);
+    v.mesh = disc;
+
+    const swirl = new THREE.Mesh(GEO.disc, this.effectMaterial(0xffd27a, 0.3));
+    swirl.material.map = this.ringTex;
+    swirl.rotation.x = -Math.PI / 2;
+    swirl.position.y = 0.09;
+    swirl.scale.setScalar(pose.radius * 0.9);
+    v.root.add(swirl);
+
+    const edge = new THREE.Mesh(GEO.torus, this.effectMaterial(v.color, 0.7));
+    edge.rotation.x = Math.PI / 2;
+    edge.position.y = 0.14;
+    edge.scale.setScalar(pose.radius);
+    v.root.add(edge);
+
+    this.groundCracks.spawn(pose.x, pose.z, pose.radius * 0.9, pose.radius * 1.05, 0xff3b1f, 0.65, pose.ttl / TICK_RATE);
+  }
+
+  private updateEffect(v: EffectVisual, pose: EffectPose, dt: number, nowSec: number): void {
+    v.px = v.x;
+    v.pz = v.z;
+    v.x = pose.x;
+    v.z = pose.z;
+    v.vx = pose.vx;
+    v.vz = pose.vz;
+    v.radius = pose.radius;
+    v.delay = pose.delay;
+
+    if (v.kind === 'projectile') {
+      this.updateProjectile(v, dt, nowSec);
+      return;
+    }
+    if (v.kind === 'burst') {
+      this.updateBurst(v, pose, nowSec);
+      return;
+    }
+    v.root.position.set(v.x, 0, v.z);
+    if (v.mesh) {
+      v.mesh.rotation.z += dt * 0.8;
+      const pulse = 1 + Math.sin(nowSec * 5) * 0.03;
+      v.mesh.scale.setScalar(v.radius * pulse);
+    }
+    v.trail -= dt;
+    if (v.trail <= 0) {
+      v.trail = 0.07;
+      const a = Math.random() * Math.PI * 2;
+      const r = v.radius * (0.85 + Math.random() * 0.15);
+      this.fx.burst(v.x + Math.cos(a) * r, 0.3, v.z + Math.sin(a) * r, {
+        count: 1,
+        color: v.color,
+        speed: 0.4,
+        life: 0.5,
+        size: 0.3,
+        gravity: -1.6,
+        up: 0.3,
+      });
+      if (Math.random() < 0.4) {
+        this.dust.trail(v.x + (Math.random() - 0.5) * 2, 0.1, v.z + (Math.random() - 0.5) * 2, 0x4a4f55, 0.6);
+      }
+    }
+  }
+
+  private updateProjectile(v: EffectVisual, dt: number, nowSec: number): void {
+    v.root.position.set(v.x, v.root.position.y === 0 ? 0.9 : v.root.position.y, v.z);
+    const yaw = Math.atan2(v.vx, v.vz);
+    v.root.rotation.y = yaw;
+    if (v.ability === 'sword_flying_blade' && v.mesh) {
+      v.mesh.rotation.y += dt * 16;
+    }
+    if (v.sprites) {
+      for (let i = 0; i < v.sprites.length; i++) {
+        const sprite = v.sprites[i];
+        sprite.position.set(
+          Math.sin(nowSec * 9 - i * 0.8) * i * 0.12,
+          Math.sin(nowSec * 7 - i * 0.6) * 0.1,
+          -i * 0.36,
+        );
+      }
+      if (v.wings) {
+        const flap = 1 + Math.sin(nowSec * 20) * 0.35;
+        v.wings[0].scale.x = 1.1 * flap;
+        v.wings[1].scale.x = 1.1 * flap;
+      }
+      this.fx.trail(
+        v.x - Math.sin(yaw) * 2.4,
+        0.55,
+        v.z - Math.cos(yaw) * 2.4,
+        0x5a2a14,
+        0.6,
+      );
+    } else if (v.ability === 'sword_flying_blade') {
+      this.strips.add(v.px, 1.05, v.pz, v.x, 1.05, v.z, 0xdff4ff, 0.9, 0.22);
+      this.strips.add(v.px, 0.75, v.pz, v.x, 0.75, v.z, 0x3aa8ff, 0.65, 0.32);
+    } else if (v.ability === 'sword_basic') {
+      this.strips.add(v.px, 0.9, v.pz, v.x, 0.9, v.z, 0x9fdcff, 0.7, 0.14);
+    } else {
+      v.trail -= dt;
+      if (v.trail <= 0) {
+        v.trail = 0.03;
+        this.fx.trail(v.x, 0.9, v.z, v.color, 0.4);
+      }
+    }
+  }
+
+  private updateBurst(v: EffectVisual, pose: EffectPose, nowSec: number): void {
+    v.root.position.set(v.x, 0, v.z);
+    if (!v.impacted && v.delay <= 0) {
+      v.impacted = true;
+      if (v.mesh && (v.ability === 'sword_flying_blade' || v.ability === 'sword_twin_burst')) {
+        v.mesh.visible = false;
+      }
+      this.impact(v);
+    }
+    if (!v.impacted && v.ability === 'sword_flying_blade' && v.mesh) {
+      const k = v.initialDelay > 0 ? Math.max(0, v.delay / v.initialDelay) : 0;
+      v.mesh.position.y = 0.8 + 2.2 * k;
+      v.mesh.rotation.y += 0.35;
+    }
+    if (!v.impacted && v.ability === 'sword_twin_burst' && v.mesh) {
+      v.mesh.rotation.z += 0.03;
+      ((v.mesh as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity =
+        0.4 + Math.sin(nowSec * 14) * 0.2;
+    }
+  }
+
+  private impact(v: EffectVisual): void {
+    const x = v.x;
+    const z = v.z;
+    const color = v.color;
+    const radius = v.radius;
+    switch (v.ability) {
+      case 'sword_flying_blade':
+        this.waves.spawn(x, z, 0xdff4ff, 0.6, 2.2, 0.4, 0.8);
+        this.waves.spawn(x, z, 0x3aa8ff, 0.3, 1.4, 0.28, 0.6);
+        this.groundCracks.spawn(x, z, 1.6, 2, 0x9fdcff, 0.65, 0.6);
+        this.fx.burst(x, 0.9, z, {
+          count: 14,
+          color: 0xeaf6ff,
+          speed: 7,
+          life: 0.4,
+          size: 0.42,
+          gravity: 10,
+          up: 1.5,
+        });
+        this.fx.burst(x, 0.6, z, {
+          count: 8,
+          color: 0x3aa8ff,
+          speed: 5,
+          life: 0.6,
+          size: 0.5,
+          gravity: 15,
+        });
+        this.shakeAt(x, z, 0.16);
+        break;
+      case 'sword_twin_burst': {
+        const late = v.late;
+        this.beams.spawn(
+          x,
+          z,
+          late ? 1.1 : 1.8,
+          late ? 8 : 6,
+          late ? 0xffffff : 0x3a5cff,
+          late ? 0.95 : 0.9,
+          0.32,
+        );
+        this.glows.spawn(x, 1.4, z, late ? 0xffffff : 0x4466ff, 5, 0.28, 0.95);
+        this.waves.spawn(x, z, late ? 0xffffff : 0x4466ff, 0.6, radius * 1.1, 0.4, 0.75);
+        this.fx.burst(x, 0.6, z, {
+          count: 14,
+          color: late ? 0xffffff : 0x4466ff,
+          speed: 6,
+          life: 0.4,
+          size: 0.45,
+          gravity: 6,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.14);
+        break;
+      }
+      case 'hammer_leap':
+        this.groundCracks.spawn(x, z, 2.2, 3, 0xf2b632, 0.75, 1.2);
+        this.waves.spawn(x, z, 0xf2b632, 0.8, 3.4, 0.5, 0.85);
+        this.waves.spawn(x, z, 0xffffff, 0.4, 1.6, 0.3, 0.6);
+        this.dust.burst(x, 0.4, z, {
+          count: 14,
+          color: 0x9c8a6a,
+          speed: 5,
+          life: 0.7,
+          size: 1,
+          gravity: 1.4,
+          up: 0.6,
+        });
+        this.fx.burst(x, 0.4, z, {
+          count: 10,
+          color: 0xffd27a,
+          speed: 6,
+          life: 0.5,
+          size: 0.5,
+          gravity: 12,
+          up: 1.6,
+        });
+        this.shakeAt(x, z, 0.32);
+        break;
+      case 'hammer_roar':
+        for (let i = 0; i < 3; i++) {
+          this.later(i * 0.1, () => {
+            this.waves.spawn(x, z, 0xf2b632, 0.6, 3.5, 0.45, 0.75);
+            this.dust.pull(x, 0.3, z, 3.2, 6, 0x9c8a6a, 0.9, 0.4, 6);
+          });
         }
-      } else if (v.kind === 'projectile') {
-        this.fx.burst(v.x, 0.9, v.z, {
-          count: 5,
-          color: v.color,
-          speed: 4,
-          life: 0.25,
-          size: 0.35,
-          gravity: 8,
+        this.fx.burst(x, 0.9, z, {
+          count: 16,
+          color: 0xff6a4d,
+          speed: 6,
+          life: 0.4,
+          size: 0.45,
+          gravity: 7,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.26);
+        break;
+      case 'fire_bind':
+        this.spawnCoil(x, z);
+        this.groundRunes.spawn(x, z, 0.8, 1.4, color, 0.8, 0.6);
+        this.groundCracks.spawn(x, z, 0.9, 1.4, color, 0.7, 0.7);
+        this.fx.burst(x, 0.8, z, {
+          count: 14,
+          color,
+          speed: 4.5,
+          life: 0.45,
+          size: 0.4,
+          gravity: 3,
           up: 1,
         });
+        this.shakeAt(x, z, 0.1);
+        break;
+      case 'fire_field':
+        this.groundRunes.spawn(x, z, radius * 0.8, radius, color, 0.8, 0.6);
+        this.groundCracks.spawn(x, z, radius * 0.85, radius, 0xff3b1f, 0.75, 0.7);
+        this.waves.spawn(x, z, color, 0.5, radius * 1.05, 0.4, 0.7);
+        this.fx.burst(x, 0.4, z, {
+          count: 18,
+          color,
+          speed: 4.5,
+          life: 0.55,
+          size: 0.4,
+          gravity: -1.4,
+          up: 1.2,
+        });
+        this.shakeAt(x, z, 0.12);
+        break;
+      default:
+        this.waves.spawn(x, z, color, 0.4, Math.max(1.2, radius), 0.35, 0.6);
+        this.fx.burst(x, 0.7, z, {
+          count: 10,
+          color,
+          speed: 5.5,
+          life: 0.35,
+          size: 0.4,
+          gravity: 8,
+          up: 1.2,
+        });
+        break;
+    }
+  }
+
+  private disposeLoose(root: THREE.Object3D): void {
+    root.traverse((o) => {
+      if (o.userData.shared) return;
+      const obj = o as THREE.Mesh & THREE.Sprite;
+      if (obj.geometry && !obj.geometry.userData.shared) obj.geometry.dispose();
+      const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) {
+        for (const m of mat) if (!m.userData.shared) m.dispose();
+      } else if (mat && !mat.userData.shared) {
+        mat.dispose();
       }
+    });
+  }
+
+  private removeEffect(v: EffectVisual): void {
+    this.scene.remove(v.root);
+    this.disposeLoose(v.root);
+    if (v.kind === 'projectile') {
+      this.fx.burst(v.x, v.root.position.y, v.z, {
+        count: 6,
+        color: v.color,
+        speed: 3.5,
+        life: 0.28,
+        size: 0.34,
+        gravity: 5,
+        up: 0.8,
+      });
+    }
+    this.effects.delete(v.id);
+  }
+
+  private paintEffects(effects: Map<number, EffectPose>, dt: number): void {
+    const now = performance.now() / 1000;
+    for (const [id, pose] of effects) {
+      let v = this.effects.get(id);
+      if (!v) v = this.spawnEffect(id, pose);
+      this.updateEffect(v, pose, dt, now);
+    }
+    for (const [id, v] of this.effects) {
+      if (!effects.has(id)) this.removeEffect(v);
+    }
+  }
+
+  private updateFxTimers(now: number): void {
+    for (let i = this.timers.length - 1; i >= 0; i--) {
+      const timer = this.timers[i];
+      if (timer.at > now) continue;
+      this.timers.splice(i, 1);
+      timer.run();
+    }
+  }
+
+  private updateTransients(now: number, dt: number): void {
+    for (let i = this.ghosts.length - 1; i >= 0; i--) {
+      const ghost = this.ghosts[i];
+      const k = (now * 1000 - ghost.born) / ghost.life;
+      if (k >= 1) {
+        this.scene.remove(ghost.sprite);
+        ghost.mat.dispose();
+        this.ghosts.splice(i, 1);
+        continue;
+      }
+      ghost.mat.opacity = 0.45 * (1 - k);
+      ghost.sprite.position.y = 1.2 + k * 0.3;
+    }
+
+    for (let i = this.coils.length - 1; i >= 0; i--) {
+      const coil = this.coils[i];
+      const k = (now * 1000 - coil.born) / coil.life;
+      if (k >= 1) {
+        this.scene.remove(coil.mesh);
+        coil.mat.dispose();
+        this.coils.splice(i, 1);
+        continue;
+      }
+      coil.mesh.rotation.z += dt * 4;
+      coil.mesh.position.y = coil.y + k * 0.5;
+      coil.mat.opacity = 0.75 * (1 - k);
+      coil.mesh.scale.setScalar(1 + k * 0.5);
+    }
+
+    for (let i = this.floaters.length - 1; i >= 0; i--) {
+      const floater = this.floaters[i];
+      const k = (now * 1000 - floater.born) / floater.life;
+      if (k >= 1) {
+        this.scene.remove(floater.sprite);
+        floater.sprite.material.dispose();
+        this.floaters.splice(i, 1);
+        continue;
+      }
+      floater.sprite.position.y += floater.vy * dt;
+      floater.sprite.material.opacity = 0.95 * (1 - k);
+    }
+
+    for (let i = this.travels.length - 1; i >= 0; i--) {
+      const travel = this.travels[i];
+      const k = (now * 1000 - travel.born) / travel.life;
+      if (k >= 1) {
+        this.scene.remove(travel.group);
+        this.disposeLoose(travel.group);
+        this.travels.splice(i, 1);
+        continue;
+      }
+      const dist = travel.distance * (1 - (1 - k) * (1 - k));
+      const nx = travel.ox + travel.dx * dist;
+      const nz = travel.oz + travel.dz * dist;
+      const y = travel.kind === 'blade' ? 1.0 + Math.sin(Math.PI * k) * 1.0 : 0.95;
+      travel.group.position.set(nx, y, nz);
+      if (travel.kind === 'blade') {
+        travel.spin += dt * 14;
+        travel.group.rotation.y = travel.spin;
+        this.strips.add(travel.px, y, travel.pz, nx, y, nz, 0xdff4ff, 0.9, 0.22);
+        this.strips.add(travel.px, y - 0.2, travel.pz, nx, y - 0.2, nz, 0x3aa8ff, 0.6, 0.3);
+      } else {
+        const wobble = Math.sin(now * 22) * 0.25;
+        this.strips.add(
+          travel.px + travel.dz * wobble,
+          y,
+          travel.pz - travel.dx * wobble,
+          nx + travel.dz * wobble,
+          y + Math.cos(now * 18) * 0.15,
+          nz - travel.dx * wobble,
+          0xff6a1f,
+          0.85,
+          0.12,
+        );
+        if (Math.random() < 0.5) this.fx.trail(nx, y, nz, 0xff6a1f, 0.35);
+      }
+      travel.px = nx;
+      travel.pz = nz;
+    }
+
+    for (let i = this.flutters.length - 1; i >= 0; i--) {
+      const flutter = this.flutters[i];
+      const k = (now * 1000 - flutter.born) / flutter.life;
+      if (k >= 1) {
+        this.scene.remove(flutter.sprite);
+        flutter.sprite.material.dispose();
+        this.flutters.splice(i, 1);
+        continue;
+      }
+      flutter.sprite.position.set(
+        flutter.ox + Math.sin(now * 3 + flutter.phase) * 0.5,
+        flutter.oy + k * 1.2 + Math.sin(now * 5 + flutter.phase) * 0.15,
+        flutter.oz + Math.cos(now * 2.6 + flutter.phase) * 0.5,
+      );
+      flutter.sprite.material.opacity = 0.9 * (1 - k);
     }
   }
 
@@ -1850,14 +3877,35 @@ void main() {
     dt: number,
   ): void {
     const now = performance.now();
-
+    // Hitstop is display-only: the simulation keeps its real tick rate, but
+    // animation, particles and trails almost stop for a few frames.
+    const fdt = now < this.hitStopUntil ? dt * 0.05 : dt;
+    // Adaptive resolution with a wide hysteresis band: downscale below 50
+    // FPS, upscale only above 59, so it settles instead of pulsing.
+    this.fpsAcc += dt;
+    this.fpsFrames++;
+    if (this.fpsAcc >= 2) {
+      const fps = this.fpsFrames / this.fpsAcc;
+      this.fpsAcc = 0;
+      this.fpsFrames = 0;
+      const cap = Math.min(devicePixelRatio, 1);
+      let next = this.renderScale;
+      if (!document.hidden) {
+        if (fps < 50 && next > 0.7) next = Math.max(0.7, next * 0.9);
+        else if (fps > 59 && next < cap) next = Math.min(cap, next * 1.05);
+      }
+      if (Math.abs(next - this.renderScale) > 1e-3) {
+        this.renderScale = next;
+        this.renderer.setPixelRatio(next);
+      }
+    }
     const me = this.ensure(this.localId, local.kit);
-    this.paint(this.localId, me, local, dt);
+    this.paint(this.localId, me, local, fdt);
 
-    for (const [id, p] of remotes) {
+    for (const [id, pose] of remotes) {
       if (id === this.localId) continue;
-      const v = this.ensure(id, p.kit);
-      this.paint(id, v, p, dt);
+      const v = this.ensure(id, pose.kit);
+      this.paint(id, v, pose, fdt);
       v.group.visible = true;
       this.lastSeen.set(id, now);
     }
@@ -1891,75 +3939,144 @@ void main() {
       f.mat.opacity = f.base * (1 - t);
     }
 
-    let tracerDirty = false;
-    for (let i = 0; i < TRACER_COUNT; i++) {
-      if (!this.tracerActive[i]) continue;
-      const left = 1 - (nowMs - this.tracerBorn[i]) / TRACER_MS;
-      if (left <= 0) this.tracerActive[i] = 0;
-      const a = left > 0 ? left * 0.9 : 0;
-      const o = i * 6;
-      const b = i * 3;
-      const r = this.tracerBase[b] * a;
-      const g = this.tracerBase[b + 1] * a;
-      const bl = this.tracerBase[b + 2] * a;
-      this.tracerCol[o] = r;
-      this.tracerCol[o + 1] = g;
-      this.tracerCol[o + 2] = bl;
-      this.tracerCol[o + 3] = r;
-      this.tracerCol[o + 4] = g;
-      this.tracerCol[o + 5] = bl;
-      tracerDirty = true;
-    }
-    if (tracerDirty) {
-      (this.tracerMesh.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
-    }
-
-    for (let i = this.slashes.length - 1; i >= 0; i--) {
-      const s = this.slashes[i];
-      const t = (nowMs - s.born) / SLASH_MS;
-      if (t >= 1) {
-        this.scene.remove(s.mesh);
-        s.mat.dispose();
-        this.slashes.splice(i, 1);
-        continue;
-      }
-      s.mat.opacity = s.base * (1 - t * t);
-      s.mesh.scale.setScalar(s.scale0 + (s.scale1 - s.scale0) * t);
-      s.mesh.rotation.z += s.spin * dt;
-    }
-
     if (this.lockRing.visible) {
       (this.lockRing.material as THREE.MeshBasicMaterial).opacity =
         0.62 + 0.18 * Math.sin(nowMs * 0.006);
     }
 
-    this.paintEffects(effects);
+    this.paintEffects(effects, fdt);
+    this.updateFxTimers(now / 1000);
+    this.updateTransients(now / 1000, fdt);
 
-    this.fx.update(dt);
-    this.dust.update(dt);
-    this.waves.update(dt);
-    this.glows.update(dt);
+    this.fx.update(fdt);
+    this.dust.update(fdt);
+    this.waves.update(fdt);
+    this.glows.update(fdt);
+    this.groundRings.update(fdt);
+    this.groundRunes.update(fdt);
+    this.groundCracks.update(fdt);
+    this.strips.update(fdt);
+    this.beams.update(fdt);
 
     const tsec = now * 0.001;
     this.paintLoot(tsec);
 
     const k = 1 - Math.pow(0.0015, dt);
-    this.target.lerp(new THREE.Vector3(local.x, 0, local.z), k);
+    this.target.lerp(this.tmpPos.set(local.x, 0, local.z), k);
+
+    if (this.fovKick > 0) {
+      this.fovKick = Math.max(0, this.fovKick - dt);
+      const p = 1 - this.fovKick / FOV_KICK_TIME;
+      this.camera.fov = BASE_FOV + FOV_KICK * Math.sin(Math.PI * p);
+      this.camera.updateProjectionMatrix();
+    }
 
     this.trauma = Math.max(0, this.trauma - dt * 2.2);
     const s = this.trauma * this.trauma;
     const ox = Math.sin(tsec * 47) * 0.7 * s;
     const oz = Math.cos(tsec * 39) * 0.45 * s;
     const oy = Math.sin(tsec * 53) * 0.25 * s;
+    // PerspectiveCamera FOV is vertical: on a narrow screen the horizontal
+    // reach shrinks, so pull the camera back until a 14m target still fits.
+    const aspect = innerWidth / Math.max(1, innerHeight);
+    const need = FIT_RANGE / (TAN_HALF_FOV * aspect);
+    const baseDist = Math.hypot(CAM_HEIGHT, CAM_BACK) * this.camScale;
+    const fit = this.camScale * Math.max(1, need / baseDist);
     this.camera.position.set(
       this.target.x + ox,
-      42 * this.camScale + oy,
-      this.target.z + 26 * this.camScale + oz,
+      CAM_HEIGHT * fit + oy,
+      this.target.z + CAM_BACK * fit + oz,
     );
+    const camDist = Math.hypot(CAM_HEIGHT * fit, CAM_BACK * fit);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = Math.max(55, camDist - 25);
+    fog.far = Math.max(95, camDist + 55);
     this.camera.lookAt(this.target.x + ox * 0.4, 0, this.target.z + oz * 0.4);
   }
 
   render(): void {
     this.renderer.render(this.scene, this.camera);
+  }
+
+  reset(): void {
+    for (const [, v] of this.meshes) this.disposeVisual(v);
+    this.meshes.clear();
+    this.lastSeen.clear();
+    this.barNext = 0;
+    this.barFree.length = 0;
+    this.shadowNext = 0;
+    this.shadowFree.length = 0;
+
+    for (const [, v] of this.effects) {
+      this.scene.remove(v.root);
+    }
+    this.effects.clear();
+
+    this.setLoot([]);
+
+    for (const f of this.flashes) {
+      this.scene.remove(f.mesh);
+      f.mat.dispose();
+    }
+    this.flashes = [];
+
+    for (const ghost of this.ghosts) {
+      this.scene.remove(ghost.sprite);
+      ghost.mat.dispose();
+    }
+    this.ghosts = [];
+
+    for (const coil of this.coils) {
+      this.scene.remove(coil.mesh);
+      coil.mat.dispose();
+    }
+    this.coils = [];
+
+    for (const floater of this.floaters) {
+      this.scene.remove(floater.sprite);
+      floater.sprite.material.dispose();
+    }
+    this.floaters = [];
+
+    for (const flutter of this.flutters) {
+      this.scene.remove(flutter.sprite);
+      flutter.sprite.material.dispose();
+    }
+    this.flutters = [];
+
+    for (const travel of this.travels) {
+      this.scene.remove(travel.group);
+      this.disposeLoose(travel.group);
+    }
+    this.travels = [];
+    this.twinSeq.clear();
+    this.timers = [];
+
+    this.fx.reset();
+    this.dust.reset();
+    this.waves.reset();
+    this.glows.reset();
+    this.groundRings.reset();
+    this.groundRunes.reset();
+    this.groundCracks.reset();
+    this.strips.reset();
+    this.beams.reset();
+    this.zoneWall.visible = false;
+    this.rangeRing.visible = false;
+    this.lockRing.visible = false;
+    this.aimLine.visible = false;
+    this.aimRing.visible = false;
+    this.pvRange.visible = false;
+    this.pvRing.visible = false;
+    this.pvDisc.visible = false;
+    this.pvSector.visible = false;
+    this.pvLine.visible = false;
+    this.trauma = 0;
+    this.fovKick = 0;
+    this.hitStopUntil = 0;
+    this.camera.fov = BASE_FOV;
+    this.camera.updateProjectionMatrix();
+    this.hitboxDebug = false;
+    this.target.set(0, 0, 0);
   }
 }

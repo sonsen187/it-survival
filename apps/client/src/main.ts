@@ -1,5 +1,21 @@
-import { ARENA, KITS, TICK_DT, TICK_RATE, segmentBlocked } from '@is/sim';
-import type { ActionEvent, HitEvent, LootItem, MapData, PlayerInput, PlayerState, Slot } from '@is/sim';
+import {
+  ARENA,
+  KITS,
+  TICK_DT,
+  TICK_RATE,
+  abilityById,
+  basicById,
+  segmentBlocked,
+} from '@is/sim';
+import type {
+  ActionEvent,
+  HitEvent,
+  LootItem,
+  MapData,
+  PlayerInput,
+  PlayerState,
+  Slot,
+} from '@is/sim';
 import type { EndMsg, LobbyMsg, SnapshotMsg } from '@is/protocol';
 import { Net } from './net';
 import { Input, type Aim } from './input';
@@ -14,6 +30,7 @@ declare global {
   interface Window {
     __m0?: { net: Net; pred: Prediction; interp: Interpolator; world: World; sfx: Sfx };
     __practice?: Practice;
+    __world?: World;
   }
 }
 
@@ -31,7 +48,10 @@ const emblemEl = document.getElementById('emblem') as HTMLDivElement;
 const kitNameEl = document.getElementById('kitName') as HTMLDivElement;
 const hpFillEl = document.getElementById('hpFill') as HTMLDivElement;
 const hpTextEl = document.getElementById('hpText') as HTMLSpanElement;
-const stacksEl = document.getElementById('stacks') as HTMLDivElement;
+const statusRowEl = document.getElementById('statusRow') as HTMLDivElement;
+const castBarEl = document.getElementById('castBar') as HTMLDivElement;
+const castNameEl = document.getElementById('castName') as HTMLSpanElement;
+const castFillEl = document.getElementById('castFill') as HTMLElement;
 const skillbarEl = document.getElementById('skillbar') as HTMLDivElement;
 const swapEl = document.getElementById('swapInfo') as HTMLDivElement;
 const swapTextEl = swapEl.querySelector('span') as HTMLSpanElement;
@@ -49,40 +69,40 @@ const skillTipEl = document.getElementById('skillTip') as HTMLDivElement;
 const zoneWarnEl = document.getElementById('zoneWarn') as HTMLDivElement;
 const minimapEl = document.getElementById('minimap') as HTMLCanvasElement;
 const minimapCtx = minimapEl.getContext('2d') as CanvasRenderingContext2D;
+const mobileSkillEls = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mslot]'));
+const mobileBasicEl = document.getElementById('mBasic') as HTMLButtonElement;
 
-const KIT_COLORS: Record<string, number> = {
-  hoa_linh: 0xff7a3d,
-  hac_anh: 0xb07cff,
-  thiet_bich: 0xffd27a,
-};
-const KIT_FILL: Record<string, string> = Object.fromEntries(
-  Object.entries(KIT_COLORS).map(
-    ([kit, c]) => [kit, `#${c.toString(16).padStart(6, '0')}`] as const,
-  ),
-);
 const MINIMAP_SIZE = 180;
 
-const ROLE_LABEL: Record<string, string> = {
-  basic: 'Đánh thường',
+const TAG_LABEL: Record<string, string> = {
   poke: 'Cấu rỉa',
   cc: 'Khống chế',
   defense: 'Phòng thủ',
   burst: 'Sát thương lớn',
   mobility: 'Cơ động',
+  sustain: 'Hồi phục',
 };
 
 const CAST_LABEL: Record<string, string> = {
   direction: 'Theo hướng',
   point: 'Chỉ định điểm',
   self: 'Tự thân',
+  target: 'Khóa mục tiêu',
+};
+
+const PHASE_LABEL: Record<string, string> = {
+  windup: 'tụ lực',
+  active: 'ra đòn',
+  recovery: 'thu chiêu',
 };
 
 function abilityTip(kitId: string, slot: number): string {
   const ability = KITS[kitId]?.abilities[slot];
   if (!ability) return '';
+  const tags = ability.tags.map((tag) => TAG_LABEL[tag] ?? tag).join(' · ');
   const range = ability.range > 0 ? `${ability.range}m` : 'tự thân';
   return (
-    `${ability.name} · ${ROLE_LABEL[ability.role] ?? ability.role}\n` +
+    `${ability.name} · ${tags}\n` +
     `${CAST_LABEL[ability.cast] ?? ability.cast} · Tầm ${range} · Hồi ${ability.cooldown}s\n` +
     ability.description
   );
@@ -91,18 +111,18 @@ function abilityTip(kitId: string, slot: number): string {
 function basicTip(kitId: string): string {
   const basic = KITS[kitId]?.basic;
   if (!basic) return '';
-  const kind = basic.kind === 'melee' ? 'Cận chiến' : 'Tầm xa';
   return (
-    'Đánh thường · LMB / Space\n' +
-    `${kind} · Sát thương ${basic.damage} · Tầm ${basic.range}m · Hồi ${basic.cooldown}s\n` +
+    `${basic.name} · Đánh thường · LMB / Space\n` +
+    `Tầm ${basic.range}m · Nhịp ${basic.cycle}s\n` +
     basic.description
   );
 }
 
-/** Passive text for the currently built HUD kit. */
-function passiveTip(): string {
+/** Kit summary for the emblem and name. */
+function kitTip(): string {
   const kit = KITS[barKit];
-  return kit ? `${kit.name}\n${kit.passiveText}` : '';
+  if (!kit) return '';
+  return `${kit.name}\nMáu ${kit.hp} · Công ${kit.atk} · Tốc ${kit.speed}`;
 }
 
 /** Small fixed tooltip above the hovered trigger; never eats pointer events. */
@@ -125,20 +145,20 @@ function hideTip(): void {
   skillTipEl.classList.remove('on');
 }
 
-function bindPassiveTip(el: HTMLElement): void {
-  el.addEventListener('pointerenter', () => showTip(passiveTip(), el));
+function bindKitTip(el: HTMLElement): void {
+  el.addEventListener('pointerenter', () => showTip(kitTip(), el));
   el.addEventListener('pointerleave', hideTip);
 }
 
-bindPassiveTip(emblemEl);
-bindPassiveTip(kitNameEl);
+bindKitTip(emblemEl);
+bindKitTip(kitNameEl);
 
 const world = new World(canvas);
 const net = new Net();
 const input = new Input(canvas);
 const interp = new Interpolator();
 const sfx = new Sfx();
-const practice = isPractice ? new Practice(ARENA, 'hoa_linh') : null;
+const practice = isPractice ? new Practice(ARENA, 'tay_khong') : null;
 
 window.addEventListener('pointerdown', () => sfx.unlock(), { once: true });
 window.addEventListener('keydown', () => sfx.unlock(), { once: true });
@@ -156,6 +176,8 @@ let pred: Prediction | null = null;
 let seq = 0;
 let castCid = 0;
 let attackCid = 0;
+let directCastAbility = '';
+let directCastAt = 0;
 let live = false;
 let alive = 0;
 let zoneRadius = 0;
@@ -174,13 +196,35 @@ let lastFootAlive = false;
 let wasAlive = true;
 let lastZoneRadius = 0;
 let barKit = '';
-let heroSlots: SlotUi[] = [];
-let allSlots: HTMLDivElement[] = [];
 let metaAt = 0;
 let minimapAt = 0;
 let lockId: string | null = null;
 let lootItems: LootItem[] = [];
 let actionQueue: QueuedAction[] = [];
+let statusKey = '';
+let wasCasting = false;
+interface CastIntent {
+  slot: Slot;
+  x: number;
+  z: number;
+  targetId: string | null;
+}
+
+let pendingCast: CastIntent | null = null;
+
+interface CastPlan {
+  slot: Slot;
+  x: number;
+  z: number;
+  targetId?: string;
+}
+
+interface CastStep {
+  plan: CastPlan | null;
+  chase: { x: number; z: number } | null;
+  /** True means the intent is hopeless and should be dropped. */
+  done: boolean;
+}
 
 let practicePose: Pose = {
   x: 0,
@@ -190,18 +234,91 @@ let practicePose: Pose = {
   maxHp: 1,
   alive: false,
   shield: 0,
-  domeTicks: 0,
-  burnStacks: 0,
-  marked: false,
-  sunder: false,
   kit: '',
+  dr: false,
+  wounded: false,
+  slowed: false,
+  evading: false,
+  stunned: false,
+  rooted: false,
+  combo: 0,
+  cast: null,
 };
-let pendingCast: { slot: Slot; x: number; z: number } | null = null;
-let practiceLog: { basic: boolean; amount: number }[] = [];
+let practiceLog: { name: string; amount: number }[] = [];
 let practiceRecents: { t: number; amount: number }[] = [];
 let practiceTotal = 0;
 let practiceHits = 0;
 let practiceUiAt = 0;
+let hitboxOn = false;
+
+const castFireAt = new Map<string, number>();
+
+function fireLocalCast(
+  kind: 'cast' | 'basic',
+  ability: string,
+  slot: number,
+  combo: number,
+  x: number,
+  z: number,
+  yaw: number,
+): void {
+  // Reconcile can resurrect a cast the local replay already finished; never
+  // play the same trigger twice inside one cast window.
+  const key = `${kind}:${slot}:${ability}`;
+  const now = performance.now();
+  const windup = kind === 'cast' ? (abilityById(ability)?.timeline.windup ?? 0) : 0;
+  const dedupe = kind === 'basic' ? 120 : Math.max(400, (windup + 0.3) * 1000);
+  if (now - (castFireAt.get(key) ?? -1e9) < dedupe) return;
+  castFireAt.set(key, now);
+
+  if (kind === 'basic') {
+    world.basicAt(ability, x, z, yaw, combo);
+    sfx.basic(ability, 0, 1, combo === 3);
+  } else {
+    world.castAt(ability, x, z, yaw);
+    sfx.skill(ability, 0, 1);
+  }
+}
+
+function fireStarted(kind: 'cast' | 'basic', ability: string, slot: number, combo: number, p: PlayerState): void {
+  wasCasting = true;
+  const cast = p.cast;
+  const yaw = cast ? Math.atan2(cast.dx, cast.dz) : p.yaw;
+  fireLocalCast(kind, ability, slot, combo, p.x, p.z, yaw);
+}
+
+/**
+ * Fallback for casts the local replay cannot resolve (target casts have no
+ * remote players in the prediction): fire once when a cast first appears in
+ * state and let the null gap re-arm it for the next one.
+ */
+function detectLocalCast(p: PlayerState): void {
+  if (!p.cast) {
+    wasCasting = false;
+    return;
+  }
+  if (wasCasting) return;
+  wasCasting = true;
+  const cast = p.cast;
+  // A target cast was already played optimistically on release; the server
+  // echo must not replay the same windup.
+  if (
+    cast.slot !== -1 &&
+    cast.ability === directCastAbility &&
+    performance.now() - directCastAt < 2000
+  ) {
+    return;
+  }
+  fireLocalCast(
+    cast.slot === -1 ? 'basic' : 'cast',
+    cast.ability,
+    cast.slot,
+    cast.slot === -1 ? cast.step : 0,
+    p.x,
+    p.z,
+    Math.atan2(cast.dx, cast.dz),
+  );
+}
 
 net.onWelcome = (msg) => {
   map = msg.map;
@@ -224,12 +341,18 @@ net.onStart = (msg) => {
   killfeed.innerHTML = '';
   actionQueue.length = 0;
   lootItems = [];
+  pendingCast = null;
+  wasCasting = false;
+  castFireAt.clear();
   clearPrompt();
   const p = new Prediction(msg.spawn, map, msg.kit);
   pred = p;
   buildBar(msg.kit);
   seq = 0;
   castCid = 0;
+  attackCid = 0;
+  directCastAbility = '';
+  directCastAt = 0;
   lockId = null;
   live = true;
   lastSwapTicks = 0;
@@ -247,6 +370,7 @@ net.onStart = (msg) => {
   sfx.start();
   sfx.setAmbient(0.08);
   if (isDev) window.__m0 = { net, pred: p, interp, world, sfx };
+  if (isDev) window.__world = world;
   console.log('[start]', msg.kit, msg.spawn);
 };
 
@@ -280,7 +404,8 @@ net.onSnapshot = (msg) => {
 
   if (!pred) return;
   for (const r of msg.rejected) {
-    if (r.owner === localId) pred.removePredicted(r.cid);
+    if (r.owner !== localId) continue;
+    pred.removePredicted(r.cid);
   }
   const self = msg.players.find((p) => p.id === localId);
   if (self) {
@@ -301,6 +426,7 @@ net.onSnapshot = (msg) => {
 
 net.onEnd = (msg) => {
   live = false;
+  pendingCast = null;
   actionQueue.length = 0;
   clearPrompt();
   zoneActive = false;
@@ -310,23 +436,39 @@ net.onEnd = (msg) => {
   showEnd(msg.winner, msg.stats);
 };
 
-if (practice) initPractice(practice);
-else net.connect();
+function spawnDamage(amount: number, x: number, z: number): void {
+  spawnFloater(String(amount), x, z, 'dmg');
+}
+
+function spawnFloater(text: string, x: number, z: number, cls: string): void {
+  const p = world.project(x, 1.6, z);
+  if (!p) return;
+  if (p.x < -80 || p.x > innerWidth + 80 || p.y < -80 || p.y > innerHeight + 80) return;
+
+  const el = document.createElement('div');
+  el.className = cls;
+  el.textContent = text;
+  el.style.left = `${p.x}px`;
+  el.style.top = `${p.y}px`;
+  floaters.appendChild(el);
+  window.setTimeout(() => el.remove(), 750);
+}
 
 function applyHitFx(hit: HitEvent, self: { x: number; z: number } | null): void {
-  if (hit.basic && hit.sx !== undefined && hit.sz !== undefined) {
-    world.basicHit(hit.kit ?? '', hit.sx, hit.sz, hit.x, hit.z);
+  if (hit.evaded) {
+    world.evadeFx(hit.x, hit.z);
   } else {
-    world.hit(hit.x, hit.z);
+    world.hitAt(hit.x, hit.z, hit.ability ?? null, false, hit.sx, hit.sz, !!hit.heavy);
+    spawnDamage(hit.amount, hit.x, hit.z);
   }
-  spawnDamage(hit.amount, hit.x, hit.z);
-  if (!self) return;
+  if (!self || hit.evaded) return;
   const d = Math.hypot(hit.x - self.x, hit.z - self.z);
   const level = Math.max(0, 1 - d / 55);
   if (level > 0.05) {
     const p = world.project(hit.x, 1, hit.z);
     const pan = p ? Math.max(-0.8, Math.min(0.8, (p.x / innerWidth) * 2 - 1)) : 0;
-    sfx.hit(pan, level);
+    if (hit.basic) sfx.impact(hit.ability ?? '', pan, level, !!hit.heavy);
+    else sfx.hit(pan, level);
   }
 }
 
@@ -377,20 +519,6 @@ function trackFootsteps(x: number, z: number, aliveNow: boolean): void {
   lastFootAlive = true;
 }
 
-function spawnDamage(amount: number, x: number, z: number): void {
-  const p = world.project(x, 1.6, z);
-  if (!p) return;
-  if (p.x < -80 || p.x > innerWidth + 80 || p.y < -80 || p.y > innerHeight + 80) return;
-
-  const el = document.createElement('div');
-  el.className = 'dmg';
-  el.textContent = String(amount);
-  el.style.left = `${p.x}px`;
-  el.style.top = `${p.y}px`;
-  floaters.appendChild(el);
-  window.setTimeout(() => el.remove(), 750);
-}
-
 function addKill(killerName: string, victimName: string): void {
   const el = document.createElement('div');
   el.className = 'kill';
@@ -428,13 +556,13 @@ function drawMinimap(pose: Pose, remotes: Map<string, Pose>): void {
 
   for (const item of lootItems) {
     if (item.kind !== 'kit' || !item.kit) continue;
-    g.fillStyle = KIT_FILL[item.kit] ?? '#cfe4ff';
+    g.fillStyle = KIT_ACCENT[item.kit] ?? '#cfe4ff';
     g.fillRect((item.x / m.size + 0.5) * s - 2, (item.z / m.size + 0.5) * s - 2, 4, 4);
   }
 
   for (const p of remotes.values()) {
     if (!p.alive) continue;
-    g.fillStyle = KIT_FILL[p.kit] ?? '#cfe4ff';
+    g.fillStyle = KIT_ACCENT[p.kit] ?? '#cfe4ff';
     g.beginPath();
     g.arc((p.x / m.size + 0.5) * s, (p.z / m.size + 0.5) * s, 2.5, 0, Math.PI * 2);
     g.fill();
@@ -457,46 +585,55 @@ function drawMinimap(pose: Pose, remotes: Map<string, Pose>): void {
 }
 
 /**
- * Hold-to-aim preview: range ring + point/self target. Hides itself when
- * no ability is held or the local player cannot cast.
+ * Hold-to-aim preview: range ring plus the point/target/locked shape of the
+ * held ability. Hides itself when nothing is held or the local player is dead.
  */
-function updateSkillPreview(
+function updateCastPreview(
   x: number,
   z: number,
   kit: string,
-  alive: boolean,
+  aliveNow: boolean,
   aim: Aim,
   slot: number | null,
+  target: Pose | undefined,
 ): void {
-  const ability = alive && slot !== null ? KITS[kit]?.abilities[slot] : undefined;
+  const ability = aliveNow && slot !== null ? KITS[kit]?.abilities[slot] : undefined;
   if (!ability) {
-    world.setSkillPreview(0, 0, 0, 0, 0, 0, 0, false);
+    world.setCastPreview(null, x, z, x, z, aim.dx, aim.dz);
     return;
   }
 
-  const selfCast = ability.cast === 'self' || ability.range <= 0;
   let tx = aim.px;
   let tz = aim.pz;
-  if (selfCast) {
+  if (ability.cast === 'self') {
     tx = x;
     tz = z;
-  } else {
-    const dx = tx - x;
-    const dz = tz - z;
-    const d = Math.hypot(dx, dz);
-    if (d > ability.range) {
-      tx = x + (dx / d) * ability.range;
-      tz = z + (dz / d) * ability.range;
-    }
+  } else if (target && target.alive) {
+    tx = target.x;
+    tz = target.z;
   }
 
-  const radius = selfCast ? 1.2 : ability.effect.kind === 'aoe' ? ability.effect.radius : 0;
-  world.setSkillPreview(x, z, tx, tz, ability.range, radius, KIT_COLORS[kit] ?? 0xffffff, true);
+  let dx = tx - x;
+  let dz = tz - z;
+  const d = Math.hypot(dx, dz);
+  if (ability.cast !== 'self' && d > ability.range && d > 1e-4) {
+    dx = (dx / d) * ability.range;
+    dz = (dz / d) * ability.range;
+    tx = x + dx;
+    tz = z + dz;
+  }
+  if (d > 1e-4) {
+    dx /= d;
+    dz /= d;
+  } else {
+    dx = aim.dx;
+    dz = aim.dz;
+  }
+  world.setCastPreview(ability, x, z, tx, tz, dx, dz);
 }
 
 interface QueuedAction {
   at: number;
-  kit: string;
   action: ActionEvent;
 }
 
@@ -508,7 +645,7 @@ function queueActions(msg: SnapshotMsg, now: number): void {
     if (action.owner === localId) continue;
     const owner = msg.players.find((p) => p.id === action.owner);
     if (!owner) continue;
-    actionQueue.push({ at: now + ACTION_DELAY_MS, kit: owner.kit, action });
+    actionQueue.push({ at: now + ACTION_DELAY_MS, action });
   }
 }
 
@@ -525,16 +662,11 @@ function drainActions(now: number, remotes: Map<string, Pose>): void {
     const actor = remotes.get(action.owner);
     if (!actor || !actor.alive) continue;
 
-    const slot = action.slot ?? 0;
-    world.remoteAction(action.owner, action.kind, slot, queued.kit);
+    world.remoteAction(action.owner, action.ability, action.kind, action.step);
     const cue = remoteCue(action.x, action.z);
     if (!cue) continue;
-    if (action.kind === 'basic') {
-      const kind = KITS[queued.kit]?.basic.kind ?? 'projectile';
-      sfx.basic(kind, cue.pan, cue.level, 1);
-    } else {
-      sfx.cast(slot, cue.pan, cue.level, 1);
-    }
+    if (action.kind === 'basic') sfx.basic(action.ability, cue.pan, cue.level, action.step === 3);
+    else sfx.skill(action.ability, cue.pan, cue.level);
   }
   actionQueue.length = keep;
 }
@@ -575,6 +707,7 @@ const LOCK_RANGE = 30;
 const ATTACK_LEASH = 4;
 const CHASE_START = 0.35;
 const ATTACK_SLACK = 0.4;
+const CAST_SLACK = 0.4;
 
 interface CombatState {
   lockId: string | null;
@@ -628,7 +761,10 @@ function resolveCombat(
   combat.ringOn = held && self.alive;
 
   let lockPose = lock !== null ? remotes.get(lock) : undefined;
-  if (lockPose && (!lockPose.alive || Math.hypot(lockPose.x - self.x, lockPose.z - self.z) > LOCK_RANGE)) {
+  if (
+    lockPose &&
+    (!lockPose.alive || Math.hypot(lockPose.x - self.x, lockPose.z - self.z) > LOCK_RANGE)
+  ) {
     lockPose = undefined;
   }
   if (!lockPose) lock = null;
@@ -648,8 +784,6 @@ function resolveCombat(
       lockPose = undefined;
     } else {
       let idx = cands.findIndex((c) => c.id === lock);
-      // No current lock: a single press picks nearest; extra presses advance
-      // further in the pressed direction instead of being collapsed to one.
       if (idx < 0) idx = cycle > 0 ? -1 : 1;
       let next = (idx + cycle) % cands.length;
       if (next < 0) next += cands.length;
@@ -720,7 +854,6 @@ function resolveCombat(
     combat.az = dz;
     combat.chase = td > range + CHASE_START && td <= range + ATTACK_LEASH;
     if (combat.chase) {
-      // Auto-walk into basic range; rooted/stunned players stay put.
       if (self.rootTicks > 0 || self.stunTicks > 0) {
         combat.mx = 0;
         combat.mz = 0;
@@ -739,27 +872,166 @@ function resolveCombat(
   return combat;
 }
 
+function nearestTarget(
+  self: PlayerState,
+  remotes: Map<string, Pose>,
+  maxRange: number,
+  mapData: MapData,
+): string | null {
+  let best: string | null = null;
+  let bestD = Infinity;
+  for (const [id, p] of remotes) {
+    if (id === self.id || !p.alive) continue;
+    const d = Math.hypot(p.x - self.x, p.z - self.z);
+    if (d > maxRange || d >= bestD) continue;
+    if (segmentBlocked(self.x, self.z, p.x, p.z, mapData)) continue;
+    best = id;
+    bestD = d;
+  }
+  return best;
+}
+
+function makeCastIntent(
+  slot: Slot,
+  aim: Aim,
+  lock: string | null,
+  self: PlayerState,
+  remotes: Map<string, Pose>,
+  mapData: MapData,
+  drag: boolean,
+): CastIntent {
+  const ability = KITS[self.kit]?.abilities[slot];
+  let targetId = ability?.cast === 'target' ? lock : null;
+  let x = aim.px;
+  let z = aim.pz;
+
+  // Tap-to-cast: snap to the nearest visible living enemy inside the skill's
+  // range. A drag keeps the mouse aim untouched.
+  if (ability && !drag && ability.cast !== 'self') {
+    const autoId = nearestTarget(self, remotes, ability.range, mapData);
+    const auto = autoId ? remotes.get(autoId) : undefined;
+    if (auto) {
+      x = auto.x;
+      z = auto.z;
+      if (ability.cast === 'target') targetId = autoId;
+    }
+  }
+
+  if (ability?.cast === 'target') {
+    const locked = targetId ? remotes.get(targetId) : undefined;
+    if (!locked || !locked.alive) {
+      targetId = nearestTarget(self, remotes, ability.range + ATTACK_LEASH, mapData);
+    }
+    const target = targetId ? remotes.get(targetId) : undefined;
+    if (target) {
+      x = target.x;
+      z = target.z;
+    }
+  }
+
+  if (targetId) {
+    const target = remotes.get(targetId);
+    if (!target || !target.alive) targetId = null;
+  }
+
+  return { slot, x, z, targetId };
+}
+
+/**
+ * Decides whether a queued skill can fire now, should chase its locked target
+ * first, or has to wait for the current cast/GCD to finish.
+ */
+function stepCastIntent(
+  self: PlayerState,
+  intent: CastIntent,
+  remotes: Map<string, Pose>,
+  mapData: MapData,
+): CastStep {
+  const ability = KITS[self.kit]?.abilities[intent.slot];
+  if (!ability) return { plan: null, chase: null, done: true };
+  if (!self.alive || self.swapTicks > 0 || self.stunTicks > 0) {
+    return { plan: null, chase: null, done: true };
+  }
+  if (self.cd[intent.slot] > 0) return { plan: null, chase: null, done: true };
+  if (self.gcdTicks > 0) return { plan: null, chase: null, done: false };
+  // A skill may cancel the recovery tail of a basic swing.
+  if (self.cast !== null && !(self.cast.slot === -1 && self.cast.phase === 'recovery')) {
+    return { plan: null, chase: null, done: false };
+  }
+
+  const targetPose = intent.targetId ? remotes.get(intent.targetId) : undefined;
+  const target = targetPose && targetPose.alive ? targetPose : undefined;
+  if (ability.cast === 'target' && !target) return { plan: null, chase: null, done: true };
+
+  if (ability.cast === 'self') {
+    return {
+      plan: { slot: intent.slot, x: self.x, z: self.z },
+      chase: null,
+      done: false,
+    };
+  }
+
+  const tx = target ? target.x : intent.x;
+  const tz = target ? target.z : intent.z;
+  const dx = tx - self.x;
+  const dz = tz - self.z;
+  const d = Math.hypot(dx, dz);
+
+  const reach =
+    ability.cast === 'target' ? Math.max(0.5, ability.range - 0.75) : ability.range + CAST_SLACK;
+  if (target && d > reach) {
+    if (!segmentBlocked(self.x, self.z, target.x, target.z, mapData)) {
+      if (self.rootTicks > 0) return { plan: null, chase: null, done: true };
+      return { plan: null, chase: { x: dx / d, z: dz / d }, done: false };
+    }
+  }
+
+  let px = tx;
+  let pz = tz;
+  if (d > ability.range && d > 1e-4) {
+    px = self.x + (dx / d) * ability.range;
+    pz = self.z + (dz / d) * ability.range;
+  }
+  return {
+    plan: {
+      slot: intent.slot,
+      x: px,
+      z: pz,
+      targetId: ability.cast === 'target' ? intent.targetId ?? undefined : undefined,
+    },
+    chase: null,
+    done: false,
+  };
+}
+
 function initPractice(p: Practice): void {
   map = ARENA;
   world.buildMap(ARENA);
   world.setLocalId('you');
   world.setLoot([]);
   world.setZone(0);
+  world.setHitboxDebug(false);
   actionQueue.length = 0;
   lootItems = [];
   zoneActive = false;
+  pendingCast = null;
+  wasCasting = false;
+  castFireAt.clear();
   lastFootX = p.player.x;
   lastFootZ = p.player.z;
   lastFootAlive = true;
   clearPrompt();
-  buildBar('hoa_linh');
+  buildBar(p.player.kit);
   hideOverlay();
   document.body.classList.add('practice');
   zoneEl.textContent = 'PHÒNG TẬP';
   aliveEl.style.display = 'none';
   sfx.setAmbient(0.08);
   sfx.setStorm(0);
-  if (isDev) window.__practice = p;
+  if (isDev) {
+    window.__practice = p;
+    window.__world = world;
+  }
 
   const kitRow = document.getElementById('pKits');
   const kitBtns = kitRow
@@ -789,6 +1061,30 @@ function initPractice(p: Practice): void {
     });
   }
 
+  const noCdBtn = document.getElementById('pNoCd') as HTMLButtonElement | null;
+  const benchBtn = document.getElementById('pBench') as HTMLButtonElement | null;
+  const hitboxBtn = document.getElementById('pHitbox') as HTMLButtonElement | null;
+
+  const syncToggles = () => {
+    noCdBtn?.classList.toggle('on', p.isNoCooldown());
+    benchBtn?.classList.toggle('on', p.isBenchmark());
+    hitboxBtn?.classList.toggle('on', hitboxOn);
+  };
+
+  const toggleNoCd = () => {
+    p.setNoCooldown(!p.isNoCooldown());
+    syncToggles();
+  };
+  const toggleBench = () => {
+    p.setBenchmark(!p.isBenchmark());
+    syncToggles();
+  };
+  const toggleHitbox = () => {
+    hitboxOn = !hitboxOn;
+    world.setHitboxDebug(hitboxOn);
+    syncToggles();
+  };
+
   const bind = (id: string, fn: () => void) => {
     document.getElementById(id)?.addEventListener('click', () => {
       fn();
@@ -797,15 +1093,39 @@ function initPractice(p: Practice): void {
       updatePracticePanel();
     });
   };
-  bind('pResetCd', () => p.resetCooldowns());
+  if (noCdBtn) {
+    noCdBtn.addEventListener('click', () => {
+      toggleNoCd();
+      sfx.ui();
+      practiceUiAt = 0;
+    });
+  }
+  if (benchBtn) {
+    benchBtn.addEventListener('click', () => {
+      toggleBench();
+      sfx.ui();
+      practiceUiAt = 0;
+      updatePracticePanel();
+    });
+  }
+  if (hitboxBtn) {
+    hitboxBtn.addEventListener('click', () => {
+      toggleHitbox();
+      sfx.ui();
+    });
+  }
   bind('pHeal', () => p.heal());
   bind('pResetDummies', () => p.respawnDummies());
+  syncToggles();
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
-    if (e.code === 'KeyT') p.resetCooldowns();
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.code === 'KeyT') toggleNoCd();
     else if (e.code === 'KeyH') p.heal();
     else if (e.code === 'KeyG') p.respawnDummies();
+    else if (e.code === 'KeyB') toggleHitbox();
     else return;
     sfx.ui();
     practiceUiAt = 0;
@@ -820,16 +1140,23 @@ function updatePracticePanel(): void {
   let recent = 0;
   for (const d of practiceRecents) recent += d.amount;
   const dps = recent / 5;
+  const p = practice.player;
+  let castLine = '';
+  if (p.cast) {
+    const name =
+      p.cast.slot === -1
+        ? basicById(p.cast.ability)?.name ?? p.cast.ability
+        : abilityById(p.cast.ability)?.name ?? p.cast.ability;
+    castLine = `\nPha     ${name} · ${PHASE_LABEL[p.cast.phase] ?? p.cast.phase} (${p.cast.ticks}t)`;
+  }
   pStatsEl.textContent =
-    `DPS 5s   ${dps.toFixed(0)}\n` +
-    `Tổng ST  ${Math.round(practiceTotal)}\n` +
-    `Số đòn   ${practiceHits}`;
+    `DPS 5s   ${dps.toFixed(0)}\n` + `Tổng ST  ${Math.round(practiceTotal)}\n` + `Số đòn   ${practiceHits}` + castLine;
 
   const lines: HTMLDivElement[] = [];
   for (let i = practiceLog.length - 1; i >= 0; i--) {
     const h = practiceLog[i];
     const el = document.createElement('div');
-    el.textContent = `${h.basic ? 'đánh thường' : 'chiêu'} ${h.amount}`;
+    el.textContent = `${h.name} ${h.amount}`;
     lines.push(el);
   }
   pLogEl.replaceChildren(...lines);
@@ -844,16 +1171,32 @@ function practiceFrame(now: number, dt: number, cycle: number): void {
   const aimSlot = input.aimingSlot();
   const interact = input.takeInteract();
 
-  const picked = input.takeCast();
-  if (picked !== null) pendingCast = { slot: picked as Slot, x: aim.px, z: aim.pz };
-
-  const held = input.isAttacking() && p.alive;
+  const held = input.attackIntent() && p.alive;
   const c = resolveCombat(p, remotes, ARENA, move, aim, held, lockId, cycle);
   lockId = c.lockId;
 
-  const tickBefore = practice.state.tick;
-  const atkBefore = p.atkCd;
-  const castBefore = pendingCast ? p.cd[pendingCast.slot] : 0;
+  const picked = input.takeCast();
+  if (picked !== null && p.alive) {
+    pendingCast = makeCastIntent(picked.slot as Slot, aim, c.lockId, p, remotes, ARENA, picked.drag);
+  }
+
+  let castPlan: CastPlan | null = null;
+  if (pendingCast) {
+    const step = stepCastIntent(p, pendingCast, remotes, ARENA);
+    if (step.plan) {
+      castPlan = step.plan;
+      pendingCast = null;
+    } else if (step.chase) {
+      c.mx = step.chase.x;
+      c.mz = step.chase.z;
+      c.ax = step.chase.x;
+      c.az = step.chase.z;
+      c.attack = false;
+    } else if (step.done) {
+      pendingCast = null;
+    }
+  }
+  if (pendingCast) c.attack = false;
 
   const pin: PlayerInput = {
     seq: 0,
@@ -863,36 +1206,33 @@ function practiceFrame(now: number, dt: number, cycle: number): void {
     aimZ: c.az,
     attack: c.attack,
   };
-  if (pendingCast) pin.cast = { slot: pendingCast.slot, x: pendingCast.x, z: pendingCast.z };
+  if (castPlan) {
+    pin.cast = {
+      slot: castPlan.slot,
+      x: castPlan.x,
+      z: castPlan.z,
+      targetId: castPlan.targetId,
+    };
+  }
   if (c.attack && c.targetId !== null) pin.targetId = c.targetId;
   if (interact) pin.interact = true;
 
   practice.step(pin, dt);
+  detectLocalCast(p);
 
-  const ticks = practice.state.tick - tickBefore;
-  if (ticks > 0) {
-    if (pendingCast) {
-      const expected = Math.max(0, castBefore - ticks);
-      if (p.cd[pendingCast.slot] > expected) {
-        sfx.cast(pendingCast.slot, 0, 1, 2);
-        world.cast(pendingCast.slot, p.x, p.z);
-      }
-      pendingCast = null;
-    }
-    if (c.attack && p.atkCd > Math.max(0, atkBefore - ticks)) {
-      const kind = KITS[p.kit]?.basic.kind ?? 'projectile';
-      sfx.basic(kind, 0, 1, 2);
-      world.attack(p.kit);
-      world.basicSwing(p.kit, p.x, p.z, p.yaw);
-    }
+  for (const action of practice.drainActions()) {
+    if (action.owner === p.id) continue;
+    world.remoteAction(action.owner, action.ability, action.kind, action.step);
   }
 
   for (const hit of practice.drainHits()) {
     applyHitFx(hit, p);
+    if (hit.evaded) continue;
     practiceTotal += hit.amount;
     practiceHits++;
     practiceRecents.push({ t: now, amount: hit.amount });
-    practiceLog.push({ basic: !!hit.basic, amount: hit.amount });
+    const name = hit.ability ? abilityById(hit.ability)?.name ?? hit.ability : 'chiêu';
+    practiceLog.push({ name: hit.basic ? 'đánh thường' : name, amount: hit.amount });
     if (practiceLog.length > 6) practiceLog.shift();
   }
   while (practiceRecents.length > 0 && now - practiceRecents[0].t > 5000) {
@@ -906,18 +1246,44 @@ function practiceFrame(now: number, dt: number, cycle: number): void {
   practicePose.maxHp = p.maxHp;
   practicePose.alive = p.alive;
   practicePose.shield = p.shield;
-  practicePose.domeTicks = p.domeTicks;
-  practicePose.burnStacks = p.burnStacks;
-  practicePose.marked = p.markTicks > 0;
-  practicePose.sunder = p.sunderTicks > 0;
   practicePose.kit = p.kit;
+  practicePose.dr = p.drTicks > 0;
+  practicePose.wounded = p.woundedTicks > 0;
+  practicePose.slowed = p.slowTicks > 0;
+  practicePose.evading = p.evadeTicks > 0;
+  practicePose.stunned = p.stunTicks > 0;
+  practicePose.rooted = p.rootTicks > 0;
+  practicePose.combo = p.combo;
+  practicePose.cast = p.cast
+    ? {
+        ability: p.cast.ability,
+        slot: p.cast.slot,
+        phase: p.cast.phase,
+        ticks: p.cast.ticks,
+        step: p.cast.step,
+        x: p.cast.x,
+        z: p.cast.z,
+        dx: p.cast.dx,
+        dz: p.cast.dz,
+      }
+    : null;
   trackFootsteps(p.x, p.z, p.alive);
 
   world.setAim(p.x, p.z, aim.px, aim.pz, p.alive);
   world.update(practicePose, remotes, practice.effects(), dt);
   world.setAttackRange(p.x, p.z, c.range, c.ringOn);
   world.setLock(c.lockX, c.lockZ, c.lockOn);
-  updateSkillPreview(p.x, p.z, p.kit, p.alive, aim, aimSlot);
+  const previewTargetId = pendingCast?.targetId ?? c.lockId;
+  const previewTarget = previewTargetId ? remotes.get(previewTargetId) : undefined;
+  updateCastPreview(
+    p.x,
+    p.z,
+    p.kit,
+    p.alive,
+    aim,
+    pendingCast?.slot ?? aimSlot,
+    previewTarget,
+  );
 
   if (now - practiceUiAt >= 100) {
     practiceUiAt = now;
@@ -932,39 +1298,17 @@ function hideOverlay(): void {
 }
 
 function showLobby(msg: LobbyMsg): void {
-  // Rebuild only when the roster changes; the countdown updates text in place
-  // so a 500ms refresh cannot swap the button out from under a click.
-  const stateKey = `${msg.state}|${msg.players.map((p) => p.id + p.kit).join(',')}`;
+  // The roster only changes the player count; the countdown updates in place.
+  const stateKey = `${msg.state}|${msg.players.length}`;
   if (stateKey !== lobbyKey) {
     lobbyKey = stateKey;
     overlay.style.display = 'flex';
     hideTip();
 
-    const selected = msg.players.find((p) => p.id === localId)?.kit ?? '';
-    const buttons = Object.values(KITS)
-      .map((k) => {
-        const set = KIT_ICONS[k.id];
-        const accent = KIT_ACCENT[k.id] ?? '#5aa9ff';
-        return (
-          `<button data-kit="${k.id}"${k.id === selected ? ' class="sel"' : ''} style="--kit:${accent}">` +
-          `<span class="pickicon">${icon(set ? set.emblem : 'orb')}</span>${k.name}</button>`
-        );
-      })
-      .join('');
-
     overlay.innerHTML =
-      `<div class="panel"><h2>Chọn kit</h2>` +
-      `<div class="kits">${buttons}</div>` +
+      `<div class="panel"><h2>Vào trận</h2>` +
       `<p data-role="status"></p>` +
-      `<p class="dim">${msg.players.length} người trong phòng · tối đa 12</p></div>`;
-
-    overlay.querySelectorAll<HTMLButtonElement>('button[data-kit]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        sfx.ui();
-        const kit = btn.getAttribute('data-kit');
-        if (kit) net.send({ t: 'pick', kit });
-      });
-    });
+      `<p class="dim">Bắt đầu tay không — nhặt vũ khí trên bản đồ · ${msg.players.length} người trong phòng · tối đa 20</p></div>`;
   }
 
   const status = overlay.querySelector('[data-role="status"]');
@@ -1026,10 +1370,27 @@ function showEnd(winnerId: string | null, stats: EndMsg['stats']): void {
 }
 
 interface SlotUi {
-  el: HTMLDivElement;
-  cd: HTMLDivElement;
-  text: HTMLDivElement;
+  el: HTMLElement;
+  cd: HTMLElement;
+  text: HTMLElement;
   wasCooling: boolean;
+}
+
+interface SlotRef {
+  ui: SlotUi;
+  basic: boolean;
+  index: number;
+}
+
+let slotRefs: SlotRef[] = [];
+
+function makeSlotUi(el: HTMLElement): SlotUi {
+  return {
+    el,
+    cd: el.querySelector('.cd, .mcd') as HTMLElement,
+    text: el.querySelector('.cdt, .mcdt') as HTMLElement,
+    wasCooling: false,
+  };
 }
 
 function buildBar(kitId: string): void {
@@ -1044,15 +1405,14 @@ function buildBar(kitId: string): void {
   kitNameEl.textContent = kit.name;
 
   skillbarEl.innerHTML = '';
-  heroSlots = [];
-  allSlots = [];
+  slotRefs = [];
 
   const entries: { key: string; glyph: string; role: string; slot: number | null }[] = [
     { key: 'LMB', glyph: set.basic, role: 'basic', slot: null },
     ...kit.abilities.map((a, i) => ({
-      key: 'QERF'[i],
+      key: String(i + 1),
       glyph: set.skills[i],
-      role: a.role,
+      role: a.tags[0] ?? 'burst',
       slot: i,
     })),
   ];
@@ -1063,24 +1423,55 @@ function buildBar(kitId: string): void {
     el.dataset.key = e.key;
     el.innerHTML =
       `<div class="ic">${icon(e.glyph)}</div>` +
-      `<div class="cd"></div><div class="cdt"></div>` +
+      `<div class="gcd"></div><div class="cd"></div><div class="cdt"></div>` +
       `<div class="key">${e.key}</div>` +
       `<div class="role ${e.role}"></div>`;
     const tip = e.slot === null ? basicTip(kitId) : abilityTip(kitId, e.slot);
     el.addEventListener('pointerenter', () => showTip(tip, el));
     el.addEventListener('pointerleave', hideTip);
     skillbarEl.appendChild(el);
-    allSlots.push(el);
-
-    if (e.slot !== null) {
-      heroSlots[e.slot] = {
-        el,
-        cd: el.querySelector('.cd') as HTMLDivElement,
-        text: el.querySelector('.cdt') as HTMLDivElement,
-        wasCooling: false,
-      };
-    }
+    slotRefs.push({ ui: makeSlotUi(el), basic: e.slot === null, index: e.slot ?? 0 });
   }
+
+  mobileBasicEl.innerHTML =
+    `<span class="mic">${icon(set.basic)}</span><span class="mk">ĐÁNH</span>` +
+    `<i class="mcd"></i><b class="mcdt"></b>`;
+  slotRefs.push({ ui: makeSlotUi(mobileBasicEl), basic: true, index: 0 });
+
+  for (let i = 0; i < mobileSkillEls.length; i++) {
+    const el = mobileSkillEls[i];
+    if (!kit.abilities[i]) {
+      el.style.display = 'none';
+      continue;
+    }
+    el.style.display = '';
+    el.innerHTML =
+      `<span class="mic">${icon(set.skills[i])}</span><span class="mk">${i + 1}</span>` +
+      `<i class="mcd"></i><b class="mcdt"></b>`;
+    slotRefs.push({ ui: makeSlotUi(el), basic: false, index: i });
+  }
+}
+
+function updateSlot(ui: SlotUi, ticks: number, cooldown: number, gcd: boolean): void {
+  const cooling = ticks > 0;
+  if (cooling) {
+    const full = Math.max(1, Math.ceil(cooldown * TICK_RATE));
+    const p = Math.min(100, (ticks / full) * 100);
+    ui.el.classList.add('cooling');
+    ui.cd.style.setProperty('--p', `${p.toFixed(1)}%`);
+    const sec = ticks * TICK_DT;
+    ui.text.textContent = sec >= 10 ? String(Math.ceil(sec)) : sec.toFixed(1);
+  } else {
+    ui.el.classList.remove('cooling');
+  }
+
+  if (ui.wasCooling && !cooling && ui.el.classList.contains('slot')) {
+    ui.el.classList.remove('ready');
+    void ui.el.offsetWidth;
+    ui.el.classList.add('ready');
+  }
+  ui.wasCooling = cooling;
+  ui.el.classList.toggle('gcd', gcd);
 }
 
 function updateHud(s: PlayerState): void {
@@ -1094,36 +1485,52 @@ function updateHud(s: PlayerState): void {
   hpTextEl.textContent = `${Math.ceil(s.hp)} / ${Math.round(s.maxHp)}`;
   vignetteEl.classList.toggle('on', s.alive && frac < 0.25);
 
-  stacksEl.classList.toggle('on', s.stacks > 0);
-  if (s.stacks > 0) stacksEl.textContent = `x${s.stacks}`;
-
-  for (let i = 0; i < heroSlots.length; i++) {
-    const ui = heroSlots[i];
-    const ticks = s.cd[i] ?? 0;
-    const cooling = ticks > 0;
-
-    if (cooling) {
-      const full = kit.abilities[i].cooldown * TICK_RATE;
-      const p = Math.min(100, (ticks / full) * 100);
-      ui.el.classList.add('cooling');
-      ui.cd.style.setProperty('--p', `${p.toFixed(1)}%`);
-      const sec = ticks * TICK_DT;
-      ui.text.textContent = sec >= 10 ? String(Math.ceil(sec)) : sec.toFixed(1);
+  for (const ref of slotRefs) {
+    if (ref.basic) {
+      // The basic cycle is a rhythm, not a cooldown: never show a sweep/timer.
+      updateSlot(ref.ui, 0, 1, false);
     } else {
-      ui.el.classList.remove('cooling');
+      updateSlot(ref.ui, s.cd[ref.index], kit.abilities[ref.index].cooldown, s.gcdTicks > 0);
     }
-
-    if (ui.wasCooling && !cooling) {
-      ui.el.classList.remove('ready');
-      void ui.el.offsetWidth;
-      ui.el.classList.add('ready');
-    }
-    ui.wasCooling = cooling;
+    ref.ui.el.classList.toggle('dead', !s.alive);
   }
 
-  const dead = !s.alive;
-  deadEl.classList.toggle('on', dead);
-  for (const el of allSlots) el.classList.toggle('dead', dead);
+  const cast = s.cast;
+  if (cast) {
+    const def = cast.slot === -1 ? basicById(cast.ability) : abilityById(cast.ability);
+    const timeline = def?.timeline;
+    const sec =
+      cast.phase === 'windup'
+        ? timeline?.windup ?? 0
+        : cast.phase === 'active'
+          ? timeline?.active ?? 0
+          : timeline?.recovery ?? 0;
+    const total = Math.max(1, Math.ceil(sec * TICK_RATE));
+    const progress = 1 - Math.min(1, cast.ticks / total);
+    castBarEl.classList.add('on');
+    castNameEl.textContent = `${def?.name ?? cast.ability} · ${PHASE_LABEL[cast.phase] ?? cast.phase}`;
+    castFillEl.style.width = `${Math.max(0, Math.min(100, progress * 100)).toFixed(1)}%`;
+  } else {
+    castBarEl.classList.remove('on');
+  }
+
+  const chips: string[] = [];
+  if (s.shield > 0) chips.push(`<span class="status shield">Khiên ${Math.ceil(s.shield)}</span>`);
+  if (s.woundedTicks > 0) chips.push('<span class="status wounded">Bị thương</span>');
+  if (s.slowTicks > 0) {
+    chips.push(`<span class="status slow">Chậm ${Math.round(s.slowPct * 100)}%</span>`);
+  }
+  if (s.evadeTicks > 0) {
+    chips.push(`<span class="status evade">Né ${Math.round(s.evadePct * 100)}%</span>`);
+  }
+  if (s.drTicks > 0) chips.push(`<span class="status dr">Giảm ${Math.round(s.drPct * 100)}%</span>`);
+  const key = chips.join('');
+  if (key !== statusKey) {
+    statusKey = key;
+    statusRowEl.innerHTML = key;
+  }
+
+  deadEl.classList.toggle('on', !s.alive);
 
   if (s.swapTicks > 0) {
     swapEl.classList.add('on');
@@ -1188,39 +1595,73 @@ function frame(now: number): void {
   } else if (pred && map) {
     const remotes = interp.sample(now, localId);
     drainActions(now, remotes);
-    const held = live && pred.state.alive && input.isAttacking();
+    const held = live && pred.state.alive && input.attackIntent();
     const aim = input.aim(pred.state, world.camera);
     const aimSlot = input.aimingSlot();
-    const c = resolveCombat(
-      pred.state,
-      remotes,
-      map,
-      input.move(),
-      aim,
-      held,
-      lockId,
-      cycle,
-    );
+    const c = resolveCombat(pred.state, remotes, map, input.move(), aim, held, lockId, cycle);
     lockId = c.lockId;
+
+    const picked = input.takeCast();
+    if (picked !== null && live && pred.state.alive) {
+      pendingCast = makeCastIntent(
+        picked.slot as Slot,
+        aim,
+        c.lockId,
+        pred.state,
+        remotes,
+        map,
+        picked.drag,
+      );
+    }
 
     if (live && pred.state.alive) {
       acc += dt;
-      const interact = acc >= TICK_DT ? input.takeInteract() : false;
       let steps = 0;
       while (acc >= TICK_DT && steps < 4) {
         acc -= TICK_DT;
         steps++;
-        const wantInteract = interact && steps === 1;
+        const wantInteract = input.takeInteract();
+        const self = pred.state;
 
-        const slot = input.takeCast();
-        if (slot !== null) {
-          sfx.cast(slot, 0, 1, 2);
-          world.cast(slot, pred.state.x, pred.state.z);
+        let castPlan: CastPlan | null = null;
+        if (pendingCast) {
+          const step = stepCastIntent(self, pendingCast, remotes, map);
+          if (step.plan) {
+            castPlan = step.plan;
+            pendingCast = null;
+          } else if (step.chase) {
+            c.mx = step.chase.x;
+            c.mz = step.chase.z;
+            c.ax = step.chase.x;
+            c.az = step.chase.z;
+            c.attack = false;
+          } else if (step.done) {
+            pendingCast = null;
+          }
         }
-        const cast =
-          slot !== null
-            ? { slot: slot as Slot, x: aim.px, z: aim.pz, cid: ++castCid }
-            : undefined;
+        if (pendingCast) c.attack = false;
+
+        const cast = castPlan
+          ? {
+              slot: castPlan.slot,
+              x: castPlan.x,
+              z: castPlan.z,
+              cid: ++castCid,
+              ...(castPlan.targetId ? { targetId: castPlan.targetId } : {}),
+            }
+          : undefined;
+        if (cast) {
+          c.attack = false;
+          const ability = KITS[pred.state.kit]?.abilities[cast.slot];
+          if (ability?.cast === 'target') {
+            // The prediction cannot resolve target casts (no remote players),
+            // so start their animation and VFX here; the server decides the hit.
+            const yaw = Math.atan2(cast.x - self.x, cast.z - self.z);
+            directCastAbility = ability.id;
+            directCastAt = performance.now();
+            fireLocalCast('cast', ability.id, cast.slot, 0, self.x, self.z, yaw);
+          }
+        }
         const attack = c.attack;
         const acid = attack ? ++attackCid : undefined;
 
@@ -1236,7 +1677,11 @@ function frame(now: number): void {
           targetId: c.targetId ?? undefined,
           ...(wantInteract ? { interact: true } : {}),
         };
-        pred.applyLocal(msg);
+
+        const started = pred.applyLocal(msg);
+        if (started) {
+          fireStarted(started.kind, started.ability, started.slot, started.combo, pred.state);
+        }
         net.send({
           t: 'input',
           seq: msg.seq,
@@ -1246,21 +1691,16 @@ function frame(now: number): void {
           az: msg.aimZ,
           atk: attack ? 1 : 0,
           ...(cast ? { cs: cast.slot, cx: cast.x, cz: cast.z, cc: cast.cid } : {}),
+          ...(cast && cast.targetId ? { ct: cast.targetId } : {}),
           ...(acid !== undefined ? { ac: acid } : {}),
-          ...(c.targetId ? { at: c.targetId } : {}),
+          ...(attack && c.targetId ? { at: c.targetId } : {}),
           ...(wantInteract ? { it: 1 as const } : {}),
         });
-      }
-
-      if (pred.consumeSwing()) {
-        const kind = KITS[pred.state.kit]?.basic.kind ?? 'projectile';
-        sfx.basic(kind, 0, 1, 2);
-        world.attack(pred.state.kit);
-        world.basicSwing(pred.state.kit, pred.state.x, pred.state.z, pred.state.yaw);
       }
     } else {
       input.takeCast();
       input.takeInteract();
+      pendingCast = null;
     }
 
     if (pred.state.swapTicks > 0 && lastSwapTicks === 0) sfx.pickup();
@@ -1279,6 +1719,7 @@ function frame(now: number): void {
     if (zoneRadius > 0) lastZoneRadius = zoneRadius;
 
     pred.smooth(dt);
+    detectLocalCast(pred.state);
     const alpha = Math.min(1, acc / TICK_DT);
     const pose = pred.renderPose(alpha);
     trackFootsteps(pose.x, pose.z, live && pred.state.alive);
@@ -1293,16 +1734,27 @@ function frame(now: number): void {
     }
     for (const [id, e] of pred.localEffectPoses()) effects.set(id, e);
     world.update(pose, remotes, effects, dt);
-    updateSkillPreview(pose.x, pose.z, pred.state.kit, live && pred.state.alive, aim, aimSlot);
+    const previewTargetId = pendingCast?.targetId ?? c.lockId;
+    const previewTarget = previewTargetId ? remotes.get(previewTargetId) : undefined;
+    updateCastPreview(
+      pose.x,
+      pose.z,
+      pred.state.kit,
+      live && pred.state.alive,
+      aim,
+      pendingCast?.slot ?? aimSlot,
+      previewTarget,
+    );
     if (now - minimapAt >= 100) {
       minimapAt = now;
       drawMinimap(pose, remotes);
     }
   } else {
+    input.takeCast();
     input.takeInteract();
     world.setAttackRange(0, 0, 0, false);
     world.setLock(0, 0, false);
-    world.setSkillPreview(0, 0, 0, 0, 0, 0, 0, false);
+    world.setCastPreview(null, 0, 0, 0, 0, 0, 1);
     zoneWarnEl.classList.remove('on');
   }
 
@@ -1333,6 +1785,9 @@ function schedule(fn: (t: number) => void): void {
   if (uncapped) setTimeout(() => fn(performance.now()), 0);
   else requestAnimationFrame(fn);
 }
+
+if (practice) initPractice(practice);
+else net.connect();
 
 schedule(frame);
 

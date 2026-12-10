@@ -11,17 +11,17 @@ Battle royale **top-down 3D chạy trên trình duyệt**, phong cách Liên Qu�
 
 ## Tính năng
 
-- 12 slot/trận; người vào lobby được xếp ngẫu nhiên vào vòng spawn, bot tự lấp đủ 12.
-- Không có máy bay/nhảy dù: spawn trực tiếp trên mặt đất.
-- 3 kit: **Hỏa Linh** (mage), **Hắc Ảnh** (assassin), **Thiết Bích** (tank) — mỗi kit 4 kỹ năng chủ động + 1 nội tại.
-- Trạng thái theo kit: **Bỏng** (stack + Thiên Thạch detonate), **Dấu** (đòn thường/F +25%), **Suy Yếu** (+15% damage nhận); ring màu dưới chân để nhận biết.
-- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ `LMB`/`Space`, tự đi vào tầm nếu địch ở rìa. Mỗi kit có đòn thường riêng (nổ lan / xử tử / shield bash).
-- Nhân vật xoay theo hướng di chuyển hoặc hướng đánh, không xoay theo chuột; hover skill để xem mô tả/nội tại.
+- 20 slot/trận; người vào lobby được xếp ngẫu nhiên vào vòng spawn, bot tự lấp đủ 20.
+- Không có máy bay/nhảy dù: spawn trực tiếp trên mặt đất, **bắt đầu tay không**.
+- 3 bộ vũ khí: **Thái Hư Kiếm Tông** (kiếm), **Hám Sơn Chùy Môn** (song chùy), **Xích Diễm Long Bang** (hỏa chưởng) — mỗi bộ 1 đánh thường combo 4 nhịp + 4 kỹ năng chủ động; dữ liệu nằm trong `packages/sim/src/kits.ts`.
+- Nhặt vũ khí dưới đất bằng `V` (1 giây): nhận cả animation set + skill; HP giữ % và cooldown đi theo món đồ.
+- Đòn thường kiểu Liên Quân: tự chọn mục tiêu, khóa mục tiêu bằng `Tab`, hiện vòng tầm khi giữ `LMB`/`Space`, tự đi vào tầm nếu địch ở rìa; combo 4 nhịp, buffer 0,25s, không hồi chiêu/GCD.
+- Nhân vật xoay theo hướng di chuyển hoặc hướng đánh, không xoay theo chuột; hover skill để xem mô tả.
 - Vòng bo theo mốc thời gian, sát thương tăng dần, sudden death.
-- Loot kit/heal; đổi kit mất 1 giây, bị đánh sẽ hủy; kit nhặt giữ cooldown của kit rơi.
+- Loot vũ khí/heal; đổi vũ khí mất 1 giây, bị đánh sẽ hủy; vũ khí rơi giữ cooldown.
 - Netcode: server 30Hz, snapshot 20Hz, client prediction + reconciliation, nội suy 100ms, AOI 72m.
 - Phòng tập local `?practice`: dummy respawn, đo DPS, reset cooldown, đổi máu dummy.
-- Nhân vật CC0 (KayKit Adventurers), 1 SkinnedMesh/nhân vật, animation 2 layer (lower/upper) + additive flinch; VFX pool; SFX tổng hợp WebAudio (không có file âm thanh), voice ưu tiên + ambient/storm theo vòng bo.
+- Nhân vật CC0 (Quaternius Universal Base/Animation/Outfits), 1 SkinnedMesh/nhân vật, animation full-body 23 clip; VFX pool; SFX tổng hợp WebAudio (không có file âm thanh), voice ưu tiên + ambient/storm theo vòng bo.
 - Bảo mật cơ bản: input budget, rate limit, `maxPayload`, lọc AOI, sanitize tên, debug chỉ bật ở DEV.
 
 ## Chạy nhanh
@@ -84,7 +84,7 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 | Server | Node, `ws` 8, `tsx` |
 | Mô phỏng | TypeScript thuần, tick 30Hz, collision AABB tự viết |
 | Giao thức | JSON qua WebSocket |
-| Nhân vật | glTF (GLTFLoader + SkeletonUtils), KayKit CC0 |
+| Nhân vật | glTF (GLTFLoader + SkeletonUtils), Quaternius CC0 |
 | Âm thanh | WebAudio tổng hợp, không asset; voice cap 32, ưu tiên giọng, ambient/storm theo vòng bo |
 | UI | HTML/CSS + SVG icon tự vẽ |
 
@@ -94,7 +94,7 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 .
 ├─ apps/
 │  ├─ client/          # Vite + Three.js, HUD, input, render, practice
-│  │  ├─ public/models # mage.glb / rogue.glb / knight.glb (CC0)
+│  │  ├─ public/models # wuxia_male.glb + wuxia_anims.glb (CC0)
 │  │  └─ src/          # main, render, predict, input, net, audio, vfx, practice...
 │  └─ server/          # ws server, room loop, bots
 ├─ packages/
@@ -115,7 +115,7 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 | `npm -w @is/client run build` | Build static client vào `apps/client/dist` |
 | `npm -w @is/server start` | Chạy server không watch |
 | `npm -w @is/server run dev` | Alias `tsx watch` |
-| `npm run optimize:models` | Strip GLB xuống 13 clip, merge SkinnedMesh, resample animation |
+| `npm run optimize:wuxia` | Nén lại GLB nhân vật wuxia (dedup/prune/WebP 512) |
 | `npm test` | Test sim: loot/swap, zone, projectile, reconcile, telemetry |
 
 Kiểm tra tự động: `npm test` + `npm run typecheck` + build; checklist tay xem [docs/development.md](docs/development.md).
@@ -130,6 +130,7 @@ Kiểm tra tự động: `npm test` + `npm run typecheck` + build; checklist tay
 
 ## Tài liệu
 
+- [Tiến trình & việc còn lại](docs/progress.md)
 - [Kiến trúc & netcode](docs/architecture.md)
 - [Giao thức WebSocket](docs/protocol.md)
 - [Gameplay, kit, bản đồ, phòng tập](docs/gameplay.md)

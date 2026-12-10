@@ -44,10 +44,11 @@ Nguồn sự thật: `packages/protocol/src/index.ts`. Mọi thay đổi phải 
   mz: number;       // hướng di chuyển Z
   ax: number;       // hướng ngắm X
   az: number;       // hướng ngắm Z
-  cs?: number;      // cast slot 0..3 (Q/E/R/F)
+  cs?: number;      // cast slot 0..3 (phím 1-4)
   cx?: number;      // điểm cast X
   cz?: number;      // điểm cast Z
   cc?: number;      // cast cid để hồi đáp rejected
+  ct?: string;      // id mục tiêu cho kỹ năng target
   ac?: number;      // attack cid
   atk?: number;     // 1 = đang giữ đòn thường
   at?: string;      // id mục tiêu đòn thường (lock)
@@ -112,7 +113,7 @@ Gửi cho người tham gia khi trận bắt đầu.
 {
   t: 'snapshot';
   tick: number;
-  players: PlayerState[];      // đã lọc AOI + stealth
+  players: PlayerState[];      // đã lọc AOI
   effects: EffectState[];      // đã lọc AOI
   loot: LootItem[];            // đã lọc AOI
   rejected: { owner: string; cid: number }[]; // cast bị từ chối của người nhận
@@ -129,7 +130,7 @@ Gửi cho người tham gia khi trận bắt đầu.
 }
 ```
 
-- `players` luôn chứa chính người nhận; người khác chỉ khi trong **72m** và không stealth.
+- `players` luôn chứa chính người nhận; người khác chỉ khi trong **72m**.
 - `effects`, `loot`, `hits` lọc theo 72m quanh người nhận.
 - `kills`, `zone`, `alive` là global (kill feed toàn trận).
 - `hits`: damage ≥ 5; hit đòn thường có thêm `sx/sz/basic` để client vẽ tracer; mọi hit có chủ sở hữu (đòn thường, chiêu, splash) mang thêm `kit` của người gây damage.
@@ -172,18 +173,24 @@ Gửi cho người tham gia khi trận bắt đầu.
 | `hp, maxHp` | máu |
 | `ack` | input `seq` cuối server đã xử lý |
 | `kit` | id kit hiện tại |
-| `cd[4]` | tick cooldown còn lại Q/E/R/F |
+| `atk` | chỉ số Công; damage kỹ năng là % của ATK |
+| `cd[4]` | tick cooldown còn lại của 4 kỹ năng (bắt đầu từ pha active) |
 | `atkCd` | tick cooldown đòn thường |
+| `gcdTicks` | hồi chiêu chung còn lại |
+| `cast` | cast đang chạy: `ability, slot (-1 = đánh thường), phase, ticks, elapsed, x/z (điểm chốt), dx/dz, targetId?, castId, pending[]` |
+| `nextCastId` | bộ đếm castId |
 | `shield, shieldTicks` | khiên tạm |
-| `rootTicks, stunTicks` | khống chế |
-| `stealthTicks` | tàng hình |
-| `stacks, stackTicks` | stack nội tại tank |
-| `burnStacks, burnTicks, burnOwner` | Bỏng: số stack (0–3), tick còn lại, id người nhận credit damage tick |
-| `markTicks, markOwner` | Dấu: tick còn lại và id assassin đã gây Dấu |
-| `sunderTicks` | Suy Yếu: tick còn lại, mục tiêu nhận +15% damage |
-| `domeTicks, domeReduction` | dome giảm damage |
+| `rootTicks, stunTicks` | định thân / choáng |
+| `woundedTicks` | Bị Thương: hồi máu còn 50% |
+| `slowTicks, slowPct` | tê liệt: % tốc chạy bị giảm |
+| `evadeTicks, evadePct` | né đòn |
+| `drTicks, drPct` | giảm sát thương nhận vào |
+| `speedTicks, speedPct` | tăng tốc chạy |
+| `combo, comboTicks` | nhịp đánh thường và bộ đếm reset combo |
+| `ccCount, ccTick` | số lần khống chế liên tiếp trong cửa sổ 6s |
 | `swapTicks, swapKit, swapCd` | đang đổi kit |
 | `alive, kills` | trạng thái / số kill |
+| `damageDealt` | tổng damage lên máu đã gây |
 | `isBot?` | entity là bot server |
 
 ### `EffectState`
@@ -191,21 +198,21 @@ Gửi cho người tham gia khi trận bắt đầu.
 | Trường | Ý nghĩa |
 |---|---|
 | `id` | id effect |
-| `kind` | `'projectile' \| 'aoe'` |
+| `kind` | `'projectile' \| 'burst' \| 'field'` |
 | `owner` | id người tạo |
-| `x, z, vx, vz` | vị trí/vận tốc |
-| `radius` | bán kính |
-| `damage` | damage |
-| `ttl` | tick còn lại |
-| `delay` | tick trước khi AoE nổ |
-| `root` | giây root |
+| `ability` | id kỹ năng/đánh thường tạo effect |
+| `castId` | id lần cast; dùng để cap số lần trúng mỗi địch |
+| `x, z, vx, vz` | vị trí; vận tốc projectile hoặc hướng cone/line |
+| `radius` | bán kính hit / bán kính trận |
+| `angle, length` | góc mở cone / chiều dài line |
+| `damage, damageTo, damageRange` | damage gốc, damage tại khoảng cách `damageRange` (ramp) |
+| `ttl, delay` | tick còn lại / tick trước khi nổ |
 | `traveled, maxDistance` | projectile đã đi / tầm |
-| `cid?` | cid dự đoán |
-| `slot?` | slot 0..3 của chiêu tạo ra effect (VFX theo kit) |
-| `kit?` | kit của người cast lúc tạo effect (VFX theo kit) |
-| `execute?` | ngưỡng HP để double damage |
-| `stun` | giây stun |
-| `pull?` | kéo mục tiêu |
+| `pierce, hitIds, maxPerTarget` | xuyên thấu, danh sách đã trúng, cap mỗi địch |
+| `status[]` | status kèm: `kind, ticks, chance, amount, primaryOnly` |
+| `statusTo, statusRange` | scale thời gian status theo khoảng cách |
+| `field` | trận: `radius, interval, tickIn, damage, volleyEvery/In/Damage/Speed, beyond` |
+| `cid?, slot, shape, primary?` | cid dự đoán, slot 0..3 (-1 = đánh thường), hình, mục tiêu chính |
 
 ### `LootItem`
 
@@ -220,7 +227,9 @@ Gửi cho người tham gia khi trận bắt đầu.
   x: number; z: number; amount: number;
   sx?: number; sz?: number;   // vị trí nguồn khi đòn thường trúng
   basic?: boolean;
+  ability?: string;           // id kỹ năng gây damage
   kit?: string;               // id kit của người gây damage lúc trúng
+  evaded?: boolean;           // đòn bị né (amount = 0)
 }
 ```
 
@@ -230,6 +239,7 @@ Gửi cho người tham gia khi trận bắt đầu.
 {
   owner: string;              // id người thực hiện
   kind: 'basic' | 'cast';     // đòn thường | kỹ năng
+  ability: string;            // id kỹ năng hoặc đánh thường
   slot?: Slot;                // 0..3, chỉ có khi kind = 'cast'
   x: number; z: number;       // vị trí lúc thực hiện
 }
@@ -242,7 +252,7 @@ Gửi cho người tham gia khi trận bắt đầu.
 Input:
 
 ```json
-{"t":"input","seq":412,"mx":1,"mz":0,"ax":0.2,"az":0.98,"atk":1,"at":"p7","cs":2,"cx":12.4,"cz":-3.1,"cc":55}
+{"t":"input","seq":412,"mx":1,"mz":0,"ax":0.2,"az":0.98,"atk":1,"at":"p7","cs":2,"cx":12.4,"cz":-3.1,"ct":"p7","cc":55}
 ```
 
 Snapshot rút gọn:
@@ -250,12 +260,12 @@ Snapshot rút gọn:
 ```json
 {
   "t":"snapshot","tick":812,
-  "players":[{"id":"p3","x":10,"z":4,"hp":900,"maxHp":1000,"ack":412,"kit":"hoa_linh","cd":[0,0,120,0],"atkCd":0,"alive":true,"kills":1}],
-  "effects":[{"id":42,"kind":"projectile","owner":"p3","x":11,"z":4.5,"vx":18,"vz":0,"radius":0.4,"damage":60,"ttl":20,"delay":0,"root":0,"traveled":2,"maxDistance":8,"cid":55,"slot":0,"kit":"hoa_linh","stun":0}],
+  "players":[{"id":"p3","x":10,"z":4,"hp":900,"maxHp":1000,"atk":100,"ack":412,"kit":"thai_hu_kiem_tong","cd":[0,0,120,0],"atkCd":0,"gcdTicks":0,"cast":{"ability":"sword_flying_blade","slot":0,"phase":"windup","ticks":7,"elapsed":0},"alive":true,"kills":1}],
+  "effects":[{"id":42,"kind":"projectile","ability":"sword_basic","castId":9,"owner":"p3","x":11,"z":4.5,"vx":18,"vz":0,"radius":1,"damage":100,"ttl":20,"delay":0,"traveled":2,"maxDistance":7,"cid":55,"slot":-1,"shape":"projectile"}],
   "loot":[],"rejected":[],
   "zone":{"radius":100,"damage":3,"nextAt":84},
   "alive":9,
-  "hits":[{"x":12,"z":3,"amount":60,"sx":10,"sz":4,"basic":true,"kit":"hoa_linh"}],
+  "hits":[{"x":12,"z":3,"amount":100,"sx":10,"sz":4,"basic":true,"ability":"sword_basic","kit":"thai_hu_kiem_tong"}],
   "kills":[],
   "actions":[]
 }

@@ -6,8 +6,9 @@
   "scripts": {
     "dev:server": "npm -w @is/server run dev",
     "dev:client": "npm -w @is/client run dev",
-    "optimize:models": "node scripts/optimize-models.mjs",
+    "optimize:wuxia": "node scripts/optimize-wuxia.mjs",
     "test": "tsx --test tests/*.test.ts",
+    "balance": "tsx scripts/balance.ts",
     "typecheck": "npm -w @is/sim run typecheck && npm -w @is/protocol run typecheck && npm -w @is/server run typecheck && npm -w @is/client run typecheck"
   },
   "devDependencies": {

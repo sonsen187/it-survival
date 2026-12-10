@@ -26,6 +26,8 @@ export type ClientMsg =
       ac?: number;
       /** Basic attack target id. */
       at?: string;
+      /** Cast target id for `target` skills. */
+      ct?: string;
       /** 1 = interact (nhặt kit) trong input này. */
       it?: 1;
     }

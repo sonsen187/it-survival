@@ -10,9 +10,9 @@ stateDiagram-v2
   Ended --> Lobby: sau 10s
 ```
 
-- **Lobby**: người vào phòng; 5 giây sau khi có người đầu tiên (hoặc sau trận trước) trận bắt đầu. Chọn kit trong lobby.
+- **Lobby**: người vào phòng; 5 giây sau khi có người đầu tiên (hoặc sau trận trước) trận bắt đầu. Mọi người vào trận **tay không**; không chọn kit.
 - Người vào khi trận đang chạy được đưa vào hàng chờ; trận kế tiếp mới tham gia.
-- **Live**: spawn ngẫu nhiên trên vòng bán kính **110m**, không có máy bay/nhảy dù. Bot lấp đủ **12 slot**.
+- **Live**: spawn ngẫu nhiên trên vòng bán kính **110m**. Bot lấp đủ **20 slot**; bot hiện cũng vào trận tay không (Đợt 3 sẽ cho bot nhặt vũ khí).
 - **Ended**: còn ≤1 người sống; hiện overlay kết quả 10 giây rồi về lobby.
 
 ## 2. Bản đồ
@@ -21,8 +21,8 @@ stateDiagram-v2
 - Trung tâm: **shrine 25×25** có 4 cửa.
 - Các khu: Làng (CQC dày), Cảng (container), Mỏ (hành lang/choke), Trạm (tường), Rừng (thân cây), Đồi (đá), lane cover rải rác.
 - Spawn người/bot: vòng 12 điểm bán kính 110.
-- **Kit loot cố định**: 2 Hỏa Linh, 2 Hắc Ảnh (không có loot Thiết Bích — chỉ chọn khi vào trận).
-- **Heal loot**: 12 điểm; hồi **+300 HP**, không vượt max.
+- **Kit loot cố định**: 2 Thái Hư Kiếm Tông, 2 Hám Sơn Chùy Môn, 2 Xích Diễm Long Bang.
+- **Heal loot**: 12 điểm; hồi **+300 HP**, không vượt max; bị **Bị Thương** thì chỉ nhận 50%.
 
 ## 3. Vòng bo
 
@@ -38,155 +38,137 @@ stateDiagram-v2
 - Damage áp mỗi tick cho người ngoài bán kính: `damage × TICK_DT`.
 - Zone chip < 5 damage không tạo hit number/âm thanh.
 
-## 4. Kit
+## 4. Quy tắc chiến đấu
 
-Mọi kit có 4 kỹ năng `Q/E/R/F` + đòn thường `LMB`/`Space` + nội tại. `BasicDef.kind` (`projectile`/`melee`) hiện chỉ dùng cho animation/SFX; **đòn thường thực tế là hitscan auto-target** (xem mục 5).
+### Chỉ số
 
-### Hỏa Linh — mage
+- Mọi kit có **ATK = 100**. Sát thương kỹ năng là % của ATK, ghi trong bảng.
+- HP và tốc chạy riêng từng kit; đơn vị mét/giây.
 
-| | |
+### Một lần cast
+
+Mọi đòn (kể cả đánh thường) chạy theo timeline 3 pha:
+
+| Pha | Hành vi |
 |---|---|
-| HP | 1000 |
-| Nội tại | **Bùng Nổ Xa**: damage +12% khi mục tiêu cách > 8m. Đòn thường gây **Bỏng**; Thiên Thạch +40 damage mỗi stack Bỏng |
-| Đòn thường | 60 damage, tầm 8m, cooldown 0.85s; nổ lan 40% sát thương trong 2.2m; gây **1 Bỏng** |
+| `windup` | Khóa di chuyển và hành động. **Bị choáng thì hủy cast**, không mất hồi chiêu. Có vòng cảnh báo dưới đất. |
+| `active` | Gây sát thương theo các mốc `at` trong timeline. Mặc định khóa di chuyển; kỹ năng có `activeSpeed`/`travel` thì di chuyển được. |
+| `recovery` | Di chuyển sẽ hủy phần còn lại (trừ kỹ năng `keepRecovery`). |
 
-| Slot | Tên | Role | Cast | CD | Tầm | Hiệu ứng |
-|---|---|---|---|---|---|---|
-| Q | Hỏa Cầu | poke | direction | 3.5s | 13m | Projectile speed 22, 140 damage, radius 0.5; gây **2 Bỏng** |
-| E | Vòng Lửa | cc | point | 9s | 10m | AoE radius 3.5, 60 damage, root 1s; gây **1 Bỏng** sau sát thương |
-| R | Kết Giới | defense | self | 12s | — | Khiên 200, 2s |
-| F | Thiên Thạch | burst | point | 45s | 14m | AoE radius 5, 350 damage + **40 mỗi stack Bỏng**, delay 1s, xóa Bỏng |
+- **Hồi chiêu chung (GCD) 0,3s** sau khi bất kỳ đòn nào vào pha active.
+- **Cooldown tính từ đầu pha active**, không phải lúc bấm.
+- Cần mục tiêu: ngoài tầm thì nhân vật tự chạy tới rồi cast. Kỹ năng điểm lấy vị trí mục tiêu tại lúc bắt đầu windup.
+- Kỹ năng `target` (Hỏa Xà Triền Thân) khóa mục tiêu đang chọn; trượt nếu mục tiêu chết/ra khỏi tầm trước khi trúng.
 
-### Hắc Ảnh — assassin
+### Vùng trúng
 
-| | |
+| Hình | Cách tính |
 |---|---|
-| HP | 1150 |
-| Nội tại | **Ám Sát**: mỗi kill giảm 30% cooldown còn lại của 4 kỹ năng. Q/E gây **Dấu**; đòn thường/F +25% lên mục tiêu bị Dấu của mình |
-| Đòn thường | 80 damage, tầm 2.5m, cooldown 0.71s; +30% nếu mục tiêu dưới 35% HP; +25% lên mục tiêu bị Dấu của mình (xóa Dấu) |
+| `circle` | Khoảng cách tới tâm ≤ bán kính + `PLAYER_RADIUS` |
+| `cone` | Trong bán kính và trong góc mở (độ) quanh hướng cast |
+| `line` | Khoảng cách tới đoạn thẳng ≤ nửa chiều rộng + `PLAYER_RADIUS`; xuyên mọi địch |
+| `projectile` | Quét đoạn đường bay mỗi tick; xuyên nếu `pierce`; mỗi địch trúng 1 lần mỗi viên |
+| `self` | Hình tròn quanh người cast, lấy vị trí hiện tại |
 
-| Slot | Tên | Role | Cast | CD | Tầm | Hiệu ứng |
-|---|---|---|---|---|---|---|
-| Q | Lướt | mobility | direction | 5s | 5m | Dash 5m, 150 damage, radius 2; gây **Dấu** lên mục tiêu trúng đòn |
-| E | Phi Tiêu | burst | direction | 6s | 9m | Projectile speed 20, 120 damage, radius 0.5; gây **Dấu** |
-| R | Tàng Hình | mobility | self | 14s | — | Stealth 2s, +20% tốc chạy |
-| F | Ám Sát | burst | point | 50s | 3m | AoE radius 1.5, 250 damage; x2 nếu mục tiêu < 35% HP; +25% lên mục tiêu bị Dấu của mình (xóa Dấu) |
+Ramp theo khoảng cách: `giá trị = base + (đích − base) × min(d / range, 1)`.
 
-### Thiết Bích — tank
+### Hiệu ứng trạng thái
 
-| | |
+| Trạng thái | Tác dụng |
 |---|---|
-| HP | 1600 |
-| Nội tại | **Kiên Cố**: tối đa 3 stack, mỗi stack +6% maxHp mục tiêu thành damage cho đòn thường kế tiếp; hết sau 8s. Móc gây **Suy Yếu** +15% damage nhận vào |
-| Đòn thường | 70 damage, tầm 3m, cooldown 1s; +25% khi đang có khiên |
+| **Choáng** (`stun`) | Không di chuyển, không đánh, không cast; hủy windup/recovery, hủy active của kỹ năng channel |
+| **Định thân** (`root`) | Không di chuyển, vẫn đánh và cast được |
+| **Bị thương** (`wounded`) | Mọi hồi máu chỉ còn 50% |
+| **Tê liệt** (`slow`) | Giảm % tốc chạy trong thời gian |
 
-| Slot | Tên | Role | Cast | CD | Tầm | Hiệu ứng |
-|---|---|---|---|---|---|---|
-| Q | Khiên | defense | self | 10s | — | Khiên 300, 3s |
-| E | Dash Choáng | cc | direction | 8s | 6m | Dash 6m, 100 damage, radius 2, stun 0.6s |
-| R | Móc | cc | direction | 12s | 8m | Projectile speed 45, 80 damage, radius 0.9; kéo mục tiêu và gây **Suy Yếu** 3s |
-| F | Thành Trì | defense | self | 55s | — | Dome 4s, giảm 40% damage nhận vào |
+- **Khống chế lặp lại**: nếu một choáng/định thân mới rơi vào cùng mục tiêu trong **6s** kể từ lần trước, thời gian giảm 50% mỗi lần (1s → 0,5s → 0,25s…), tối thiểu 0,15s.
+- **Né** (`evade`): roll theo % né; đòn trượt hoàn toàn, hiện chữ "NÉ".
+- Thứ tự phòng thủ khi nhận đòn: né → giảm sát thương (`DR`) → khiên hấp thụ → HP.
 
-### Trạng thái
 
-| Trạng thái | Nguồn | Thời gian | Hiệu ứng |
+### Đánh thường — combo vũ khí
+
+Đánh thường **không phải skill**: không hồi chiêu, không GCD. Mỗi lần bấm ra một đòn; giữ nút thì combo 4 nhịp tự lặp; bấm sớm trong 0,25s được nhớ và nối nhịp sau. Ngừng 1s thì về nhịp 1. Đứng lại khi vung; sau khi trúng có thể di chuyển hoặc bấm skill để cắt phần thu đòn, nhưng nhịp sau không bao giờ bắt đầu sớm hơn **chu kỳ** tính từ đầu nhịp trước. Tự quay mặt về địch gần nhất trong tầm; không có địch thì đánh theo hướng nhìn. Windup 0,08–0,12s, active 0,05s.
+
+| Vũ khí | Tầm | Chu kỳ | Sát thương nhịp 1–4 (% ATK) |
 |---|---|---|---|
-| **Bỏng** | Hỏa Linh: đòn thường 1, Q 2, E 1 sau damage | 3s, làm mới mỗi lần gây | Tối đa **3 stack**; **8 DPS/stack** (mỗi tick < 5 nên không có damage number); F +**40 damage/stack** rồi xóa Bỏng |
-| **Dấu** | Hắc Ảnh: Q trúng đòn, E trúng đích | 3s | Đòn thường và F của **cùng assassin** gây **+25%** lên mục tiêu rồi xóa Dấu |
-| **Suy Yếu** | Thiết Bích: R móc trúng | 3s, làm mới mỗi lần móc | Mục tiêu nhận **+15% damage từ mọi nguồn** |
+| Tay không | 2,5m | 0,4s | 20 / 20 / 25 / 31 |
+| Kiếm | 11m | 0,5s | 40 / 40 / 50 / 70 |
+| Song chùy | 4m | 0,6s | 50 / 50 / 60 / 80 |
+| Hỏa chưởng | 5m | 0,45s | 40 / 40 / 45 / 55 |
 
-- Trạng thái áp sau damage của đòn/chiêu gây ra nó; hết hạn hoặc mục tiêu chết thì xóa.
-- Bỏng/Suy Yếu cộng dồn với dome, khiên và các multiplier khác; Dấu chỉ có một chủ sở hữu tại một thời điểm (người gây Dấu mới nhất).
-- Bỏng tick sau `stepEffects` mỗi tick; damage tính cho `burnOwner` (người gây stack gần nhất).
+Tay không: chỉ có combo, không có skill; HP 1000, ATK 100, tốc 5,2.
 
-## 5. Đòn thường kiểu Liên Quân
+**Nhặt vũ khí**: vào trận tay không. Lại gần vũ khí dưới đất (≤1,2m), bấm `V`/nút nhặt; nhân vật dừng 1s rồi nhận cả bộ skill + animation set của vũ khí. Vũ khí cũ rơi tại chỗ; **HP giữ nguyên tỉ lệ %**, hồi chiêu của từng vũ khí được lưu trên món đồ và không bị làm mới khi nhặt lại. Đổi qua đổi lại không reset cooldown.
 
-- **Hướng nhân vật**: không xoay theo chuột; xoay theo hướng di chuyển, hoặc hướng đánh/cast khi đang ra đòn.
-- **Auto-target**: server ưu tiên `targetId` (lock) nếu còn sống, trong `basic.range + PLAYER_RADIUS`, có LoS; nếu không, chọn địch gần nhất thỏa điều kiện.
-- **Hitscan**: damage áp ngay khi trúng; không có projectile để né. Client vẽ hiệu ứng đánh/trúng theo kit từ hit event (`sx/sz/basic/kit`).
-- **Cooldown** vẫn set khi đánh hụt/không có mục tiêu.
-- **Lock**: `Tab` / `Shift+Tab` xoay mục tiêu trong **30m**, có LoS, theo khoảng cách. Lock mất khi mục tiêu chết, stealth (biến mất khỏi snapshot), hoặc ra khỏi 30m. Lock chỉ ảnh hưởng đòn thường, không đổi hướng skill.
-- **Vòng tầm**: giữ `LMB` hoặc `Space` hiện vòng vàng bán kính `basic.range` dưới chân; thả ẩn ở frame kế tiếp.
-- **Auto-walk**: nếu target cách `range + 0.35m` đến `range + 4m`, nhân vật tự đi về phía target (đè WASD), vào tầm mới đánh. Root/stun thì không di chuyển.
-- **LoS**: tường chặn target; auto-target bỏ qua mục tiêu sau tường.
-- Tank: stack được tiêu khi đòn thường trúng, cộng damage theo maxHp mục tiêu.
-- Trạng thái không đổi hướng nhân vật hay auto-target; chúng chỉ nhân damage/áp damage theo tick (xem bảng trạng thái ở mục 4).
+## 5. Ba bộ kỹ năng
 
-## 6. Loot & đổi kit
+Mỗi bộ: **đánh thường `LMB`/`Space`** + 4 kỹ năng phím **1–4** (nút tròn trên mobile). Không có nội tại.
 
-- Loot nằm trên bản đồ; phải đứng trong bán kính **1.2m**.
-- **Heal**: tự động nhặt khi HP dưới tối đa, hồi **+300 HP** (không vượt max). Đứng đầy máu thì không nhặt.
-- **Kit loot**: không tự nhặt — bấm `V` khi đứng trong **1.2m** và không đang đổi kit; chọn kit gần nhất trong tầm.
-  - bắt đầu kênh **1 giây** (`swapTicks = TICK_RATE`);
-  - nhận damage trong lúc kênh → hủy, kit rơi lại tại chỗ;
-  - hoàn tất: đổi `kit`, `maxHp` theo kit mới, clamp HP, cooldown lấy từ kit rơi (`cd`), reset stack nếu kit mới không phải `stack_basic`;
-  - kit cũ rơi tại vị trí người chơi kèm cooldown còn lại của kit cũ; nếu kit mới trùng kit cũ thì không tạo thêm loot.
-- Bot **không nhặt loot**.
+### 5.1 Thái Hư Kiếm Tông — kiếm, đánh xa
 
-## 7. Bot
+Màu lam `#3AA8FF` / trắng `#EAF6FF`. **HP 1000 · ATK 100 · tốc 5**.
 
-- Server-side brain, không phải client.
-- 3 mức (khi đủ 11 bot): 3 easy (reaction 450ms, error 6°, aggression 0.3), 5 medium (350ms, 3.5°, 0.55), 3 hard (250ms, 1.8°, 0.8). Số bot ít hơn thì chia theo index.
-- Phát hiện địch trong **55m**, có LoS, bỏ qua stealth.
-- **A\* grid 2m** + path cache cho di chuyển xa/bị chắn, zone và retreat; có path smoothing và tránh kẹt tường.
-- Giữ khoảng cách ưu tiên theo archetype (assassin áp sát, mage giữ xa, tank gần).
-- Không thấy địch: converge về shrine.
-- Ưu tiên cast: defense khi HP thấp → cc → burst → poke → mobility; projectile/AoE có **lead** theo velocity mục tiêu.
-- HP < 35%: retreat latch, ưu tiên defense/stealth, dash hướng ra xa thay vì lao vào.
-- Đòn thường dùng auto-target hitscan; facing hiện theo movement/attack, không theo aim.
+| | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
+|---|---|---|---|---|---|---|---|
+| LMB | Lưu Vân Kiếm | projectile r1 | 11m | 0,5s | 40/40/50/70% | 0,1/0,05/0,35 | 4 nhịp, mỗi nhịp phóng kiếm khí; nhịp 4 nặng |
+| 1 | Kinh Hồng Phi Kiếm | circle r2 | 12m | 12s | 180% | 0,4/0,35/0,3 | 30% choáng 1s; trúng ở 0,3s active |
+| 2 | Lưỡng Nghi Chấn | circle r3 | 11m | 10s | 2×110% | 0,5/0,5/0,35 | Hai đợt tại 0s và 0,4s; mỗi đợt 25% choáng 1s |
+| 3 | Thái Hư Hộ Thể | self | — | 20s | — | 0,15/5/0,15 | Khiên 25% HP tối đa trong 5s; không khóa hành động |
+| 4 | Nhất Kiếm Quán Hồng | line dài 14, rộng 1,5 | 14m | 15s | 150%→260% | 0,6/0,25/0,4 | Lao 14m xuyên mọi địch; choáng 0,5→1,5s theo `d/14` |
 
-## 8. Phòng tập local
+### 5.2 Hám Sơn Chùy Môn — song chùy, chống chịu
 
-Mở `http://localhost:5173/?practice`.
+Màu vàng `#F2B632` / đỏ đất `#B5482A`. **HP 1300 · ATK 100 · tốc 5**.
 
-- Chạy sim hoàn toàn trong browser (không WebSocket), player id `you` tại `(0,0)`.
-- 3 dummy: Hỏa Linh `(0,4.5)`, Hắc Ảnh `(4.2,-2)`, Thiết Bích `(-4.2,-2)`.
-- Dummy chết → respawn sau **1 giây** tại chỗ, đầy máu.
-- Không zone, không loot, không kết thúc trận; dummy không đánh nên player không nhận damage.
-- Panel bên phải:
-  - đổi kit (Hỏa Linh/Hắc Ảnh/Thiết Bích);
-  - máu dummy 1000 / 2000 / 5000;
-  - `Reset CD` (`T`), `Hồi máu` (`H`), `Hồi dummy` (`G`);
-  - **DPS 5s**, tổng damage, số đòn, log 6 hit gần nhất (`đánh thường` / `chiêu` + số).
-- Đòn thường, lock `Tab`, vòng tầm, auto-walk hoạt động như online.
+| | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
+|---|---|---|---|---|---|---|---|
+| LMB | Khai Sơn Chùy | cone 90° r4 | 4m | 0,6s | 50/50/60/80% | 0,12/0,05/0,43 | 4 nhịp; ngừng 1s về nhịp 1 |
+| 1 | Lôi Đình Giáng Thế | circle r2 | 11m | 9s | 170% | 0,2/0,5/0,35 | Nhảy parabol 11m; định thân mục tiêu chính 1s |
+| 2 | Cuồng Phong Loạn Vũ | circle r3,2 quanh thân | — | 12s | 6×50% | 0,2/3/0,4 | Mỗi 0,5s; di chuyển 60% tốc; choáng thì ngắt |
+| 3 | Bất Hoại Kim Thân | self | — | 20s | — | 0,3/6/0,1 | Giảm 35% sát thương nhận 6s + hồi ngay 10% HP; không khóa hành động |
+| 4 | Chấn Thiên Hống | circle r5 quanh thân | — | 25s | 150% | 0,5/0,3/0,4 | Bị Thương 4s |
 
-## 9. HUD
+### 5.3 Xích Diễm Long Bang — hỏa chưởng, linh hoạt
 
-- Đáy: emblem + tên kit, thanh HP, 5 slot `LMB/Q/E/R/F` (icon, role dot), cooldown sweep + giây, badge stack, thanh đổi kit.
-- Hover slot để xem tên, role, kiểu cast, tầm, cooldown và mô tả kỹ năng; hover emblem/tên kit để xem nội tại.
-- Minimap góc trái dưới (chỉ online): box bản đồ, vòng bo, bản thân + hướng nhìn, địch và kit loot theo màu kit.
-- Cảnh báo `NGOÀI VÒNG BO` khi còn sống và đứng ngoài bán kính bo (chỉ online).
-- Trên: bán kính bo + đếm ngược, số người còn sống.
-- Kill feed tối đa 6 dòng, giữ 6 giây (`Killer → Victim`; bot `Bot N`; zone `Vòng bo`).
-- Status ring dưới chân: cam = Bỏng, tím = Dấu, vàng = Suy Yếu.
-- Damage number nổi tại điểm trúng; impact ring/shake; vignette khi HP < 25%; flash khi mình hạ người.
-- F3 bật/tắt debug (fps, rtt, lag, pending, seq, số player trong snapshot/AOI, calls/tris).
+Màu cam `#FF6A1F` / đỏ `#D7261E`. **HP 1100 · ATK 100 · tốc 5,3**.
 
-## 10. Điều khiển
+| | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
+|---|---|---|---|---|---|---|---|
+| LMB | Liệt Diễm Chưởng | cone 70° r5 | 5m | 0,45s | 40/40/45/55% | 0,1/0,05/0,3 | 4 nhịp chưởng luân phiên; nhịp 4 nặng |
+| 1 | Ngũ Long Phá Không | 5 projectile, xòe 60° | 11m | 9s | 70%/rồng | 0,45/0,5/0,35 | Xuyên thấu; tối đa 3 rồng mỗi địch; chậm 30% 1,5s |
+| 2 | Hỏa Xà Triền Thân | target r0,9 | 9m | 14s | 120% | 0,3/0,2/0,3 | Định thân 2s + chậm 30% 2s |
+| 3 | Túy Ảnh Mê Tung | self | — | 18s | — | 0,4/8/0 | +30% tốc và +35% né trong 8s; không khóa hành động |
+| 4 | Phần Địa Hỏa Trận | circle r3,2 (field) | 10m | 16s | 35%/0,5s | 0,6/0,3/0,3 | Trận sống 5s; mỗi 1s bắn hỏa cầu 60% vào địch gần nhất trong 3m ngoài vành |
 
-| Input | Hành động |
-|---|---|
-| `WASD` / mũi tên | Di chuyển |
-| Chuột | Ngắm |
-| Giữ `LMB` hoặc `Space` | Đòn thường + vòng tầm + auto-walk |
-| `Q/E/R/F` | Kỹ năng (giữ để xem tầm, thả để dùng) |
-| `V` | Nhặt kit gần đó (trong 1.2m) |
-| Hover slot / tên kit | Xem mô tả kỹ năng / nội tại |
-| `Tab` / `Shift+Tab` | Khóa mục tiêu |
-| `M` | Mute |
-| `F3` | Debug HUD |
-| `T/H/G` | Chỉ phòng tập |
+## 6. Cân bằng
 
-## 11. Edge case đáng biết
+Mục tiêu: trận 1v1 kéo dài **8–15s**, mỗi cặp thắng **45–55%**.
 
-- Damage < 5 không tạo hit number; zone chip không có number/âm thanh.
-- Damage number là lượng **trước khiên**; khiên hấp thụ trước HP.
-- Dome giảm damage nhận vào; execute x2 khi HP mục tiêu dưới ngưỡng.
-- Stealth ẩn khỏi snapshot người khác; khi hết stealth sẽ xuất hiện lại nếu trong AOI.
-- Swap bị hủy bởi bất kỳ damage > 0.
-- Burn tick < 5 damage nên không có damage number; trạng thái thể hiện qua status ring.
-- Hai người chơi bị đẩy tối thiểu 1.6m khi chồng body; hook pull vẫn có thể kéo mục tiêu vào sát.
-- Đòn thường/F của assassin chỉ nhận +25% từ Mark do chính assassin đó gây; Mark người khác không bị tiêu.
-- Status hết hạn hoặc mục tiêu chết sẽ bị xóa; Sunder áp sau dome, trước khiên.
-- Player chết: overlay `ĐÃ CHẾT`, camera vẫn theo vị trí; trận tiếp tục cho tới khi còn 1 người.
-- `?cam`, `?lag`, `?fps=uncapped` chỉ có tác dụng ở DEV (xem development).
+- DPS đánh thường trên giấy: Kiếm 100, Chùy 111, Hỏa 112 (kiếm thấp vì đánh xa).
+- Hỏa có trần sát thương cao nhất khi địch đứng trong trận lửa; giảm trận còn 35%/nhịp nếu thắng quá nhiều.
+- Chùy yếu khi bị thả diều; giảm hồi Lôi Đình Giáng Thế còn 9s nếu thua nhiều.
+- Kiếm khó áp sát; giảm tầm đánh thường còn 7 nếu cần.
+- Chỉnh **một** thông số mỗi lần, không quá 10%, rồi chạy lại `npm run balance` (200 trận/cặp).
+
+## 7. Điều khiển
+
+| Hành động | PC | Mobile |
+|---|---|---|
+| Di chuyển | `WASD` / phím mũi tên | joystick ảo |
+| Đánh thường | `LMB` / `Space` | nút tròn lớn |
+| Kỹ năng 1–4 | `1` `2` `3` `4` | 4 nút tròn |
+| Khóa mục tiêu | `Tab` / `Shift+Tab` | chạm mục tiêu |
+| Nhặt / đổi vũ khí | `V` | nút nhặt |
+| Tắt âm | `M` | — |
+
+## 8. Phòng tập / debug
+
+Mở `?practice`:
+
+- Chọn kit, chỉnh máu dummy, hồi máu, hồi dummy.
+- `T`: bật/tắt vô hạn hồi chiêu.
+- `B`: hiện vùng trúng (hình nón/đường tròn/đường thẳng) của kỹ năng đang ngắm và cast đang chạy.
+- `H`: hồi đầy máu; `G`: hồi dummy.
+- `?practice&bench`: 20 dummy để đo FPS.
+- Panel hiện DPS 5s, tổng sát thương, số đòn, pha cast hiện tại.

@@ -10,6 +10,7 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 #hud {
@@ -198,20 +199,18 @@ body.practice #minimap {
   height: 46px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: 10px;
+  overflow: hidden;
   color: var(--kit);
-  background: radial-gradient(
-    circle at 50% 35%,
-    color-mix(in srgb, var(--kit) 26%, #0b0f14),
-    #0b0f14 72%
-  );
+  background: #0b0f14;
   border: 1px solid color-mix(in srgb, var(--kit) 60%, #000);
   box-shadow: 0 0 18px color-mix(in srgb, var(--kit) 30%, transparent);
 }
 
 #emblem svg {
-  width: 27px;
-  height: 27px;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 #emblem,
@@ -271,25 +270,87 @@ body.practice #minimap {
   text-shadow: 0 1px 3px #000;
 }
 
-#stacks {
-  position: absolute;
-  left: 34px;
-  top: -6px;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  display: none;
-  place-items: center;
-  border-radius: 10px;
-  background: #ffd27a;
-  color: #0b0f14;
-  font-size: 11px;
-  font-weight: 700;
-  box-shadow: 0 0 12px rgba(255, 210, 122, 0.55);
+#statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  min-height: 17px;
+  max-width: 420px;
+  align-items: center;
 }
 
-#stacks.on {
+#statusRow .status {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid #2a3a4a;
+  background: rgba(10, 15, 22, 0.82);
+  color: #cfe4ff;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+#statusRow .status.shield {
+  border-color: #7fd4ff;
+  color: #bfeeff;
+}
+
+#statusRow .status.wounded {
+  border-color: #ff7a6a;
+  color: #ffb3a8;
+}
+
+#statusRow .status.slow {
+  border-color: #7fb0ff;
+  color: #bcd4ff;
+}
+
+#statusRow .status.evade {
+  border-color: #b07cff;
+  color: #dcc6ff;
+}
+
+#statusRow .status.dr {
+  border-color: #ffd27a;
+  color: #ffe4a8;
+}
+
+#castBar {
+  position: relative;
+  width: 292px;
+  height: 17px;
+  display: none;
+  border: 1px solid #2a3a4a;
+  border-radius: 5px;
+  overflow: hidden;
+  background: rgba(10, 15, 22, 0.88);
+}
+
+#castBar.on {
+  display: block;
+}
+
+#castBar i {
+  position: absolute;
+  inset: 0;
+  width: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--kit) 70%, #0b0f14), var(--kit));
+  opacity: 0.75;
+}
+
+#castBar span {
+  position: absolute;
+  inset: 0;
   display: grid;
+  place-items: center;
+  z-index: 1;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #f2f9ff;
+  text-shadow: 0 1px 3px #000;
+  white-space: nowrap;
 }
 
 #skillbar {
@@ -299,9 +360,9 @@ body.practice #minimap {
 
 .slot {
   position: relative;
-  width: 52px;
-  height: 52px;
-  border-radius: 8px;
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
   background: #101821;
   border: 1px solid #24313f;
   color: #dbe9f7;
@@ -323,28 +384,34 @@ body.practice #minimap {
 }
 
 .slot .ic svg {
-  width: 29px;
-  height: 29px;
-  opacity: 0.92;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .slot .key {
   position: absolute;
-  right: 4px;
-  bottom: 2px;
+  right: 3px;
+  bottom: 1px;
+  z-index: 2;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: rgba(5, 8, 12, 0.7);
   font-size: 9px;
   letter-spacing: 0.04em;
-  color: #7f93a8;
+  color: #dbe9f7;
 }
 
 .slot .role {
   position: absolute;
-  left: 5px;
-  top: 5px;
-  width: 5px;
-  height: 5px;
+  left: 4px;
+  top: 4px;
+  z-index: 2;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #4a5a6a;
+  box-shadow: 0 0 0 1px rgba(5, 8, 12, 0.6);
 }
 
 .role.defense {
@@ -367,8 +434,28 @@ body.practice #minimap {
   background: #b07cff;
 }
 
+.role.sustain {
+  background: #34d399;
+}
+
 .role.basic {
   display: none;
+}
+
+.slot .gcd {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: none;
+  background: rgba(5, 8, 12, 0.46);
+}
+
+.slot.gcd .gcd {
+  display: block;
+}
+
+.slot.gcd .ic svg {
+  opacity: 0.55;
 }
 
 .slot .cd {
@@ -515,8 +602,10 @@ body.practice #minimap {
 
 #overlay .kits {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   justify-content: center;
+  max-width: 640px;
   margin-bottom: 12px;
 }
 
@@ -539,8 +628,10 @@ body.practice #minimap {
 }
 
 #overlay .pickicon svg {
-  width: 19px;
-  height: 19px;
+  width: 24px;
+  height: 24px;
+  display: block;
+  border-radius: 5px;
 }
 
 #overlay button:hover,
@@ -654,6 +745,137 @@ body.practice #minimap {
   }
 }
 
+#mobile {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: none;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: none;
+}
+
+#mSkills {
+  display: grid;
+  grid-template-columns: repeat(2, 54px);
+  gap: 8px;
+}
+
+#mobile button {
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1px solid #3a4c60;
+  background: #101821;
+  color: #dbe9f7;
+  padding: 0;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.mskill {
+  width: 54px;
+  height: 54px;
+}
+
+#mBasic {
+  width: 78px;
+  height: 78px;
+  border-color: color-mix(in srgb, var(--kit, #5aa9ff) 65%, #000);
+}
+
+#mobile button .mic {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+#mobile button .mic svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#mobile button .mk {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  z-index: 2;
+  font-size: 9px;
+  font-weight: 700;
+  color: #f2f9ff;
+  text-shadow: 0 1px 2px #000;
+}
+
+#mobile button .mcd {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: none;
+  background: conic-gradient(from -90deg, rgba(5, 8, 12, 0.84) var(--p, 0%), transparent 0);
+}
+
+#mobile button.cooling .mcd {
+  display: block;
+}
+
+#mobile button .mcdt {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: none;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 700;
+  text-shadow: 0 1px 3px #000;
+}
+
+#mobile button.cooling .mcdt {
+  display: grid;
+}
+
+#mobile button.gcd {
+  filter: brightness(0.55);
+}
+
+#mobile button.dead {
+  opacity: 0.32;
+  filter: grayscale(1);
+}
+
+@media (pointer: coarse) {
+  #mobile {
+    display: flex;
+  }
+
+  #skillbar {
+    display: none;
+  }
+
+  #bottom {
+    bottom: 104px;
+  }
+
+  #minimap {
+    width: 120px;
+    height: 120px;
+  }
+
+  #practice {
+    top: 8px;
+    bottom: 8px;
+    width: 270px;
+  }
+
+  body.practice #mobile {
+    right: auto;
+    left: 16px;
+  }
+}
+
 #practice {
   display: none;
   position: fixed;
@@ -717,7 +939,8 @@ body.practice #practice {
   color: #ffffff;
 }
 
-#practice button.sel {
+#practice button.sel,
+#practice button.on {
   border-color: #5aa9ff;
   color: #ffffff;
   background: #1c2b3a;

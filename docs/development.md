@@ -82,7 +82,8 @@ __practice.remotes()
 | `apps/server/src/bot.ts` | Bot brain 3 mức |
 | `packages/sim/src/step.ts` | `stepPlayer`, `stepMatch` |
 | `packages/sim/src/abilities.ts` | Cast, basic, projectile, AoE, damage |
-| `packages/sim/src/kit.ts` | Data kit + validate role |
+| `packages/sim/src/skill.ts` | Schema skill (timeline, hit shape, status, buff) |
+| `packages/sim/src/kits.ts` | Data 3 kit + validate |
 | `packages/sim/src/zone.ts` | Timeline bo |
 | `packages/sim/src/collision.ts` | AABB, LoS |
 | `packages/sim/src/map.ts` | ARENA, box, spawn, loot |
@@ -90,23 +91,21 @@ __practice.remotes()
 
 ## 6. Thêm kit
 
-1. `packages/sim/src/kit.ts`:
-   - thêm `KitDef` (id, name, archetype, hp, passive, basic, 4 abilities);
-   - thêm vào `KITS`;
-   - chạy `validateKit` (mage cần `defense/poke/cc/burst`; assassin cần 2 burst + 1–2 mobility; tank cần 2 defense + 2 cc).
-2. `apps/client/src/icons.ts`: emblem, icon basic + 4 skill, accent màu.
-3. `apps/client/src/characters.ts`: thêm model vào `KIT_MODEL` và GLB vào `apps/client/public/models/`.
-4. Nếu animation khác: cập nhật `BASIC_CLIP` / `CAST_CLIP` trong `render.ts`.
-5. Nếu muốn kit rơi trên map: thêm `kitSpawns` trong `map.ts`.
-6. `npm run typecheck`, build, test lobby + 4 skill + đổi kit.
+1. `packages/sim/src/kits.ts`: thêm `KitDef` (id, name, hp, atk, speed, emblem, color, color2, basic, 4 abilities), thêm vào `KITS` và `KIT_IDS`; `validateKit` kiểm tra slot 0..3 + id duy nhất.
+2. Mỗi skill khai báo `timeline` (windup/active/recovery), `hits[]` (hình, tầm, damage % ATK, status, field), `anim` (clip + spin/arc), `fx`, `sfx`, `icon`.
+3. `apps/client/src/icons.ts`: thêm 128×128 SVG cho emblem + basic + 4 skill.
+4. `apps/client/src/audio.ts`: thêm bank synth theo `sfx` id.
+5. `apps/client/src/characters.ts`: model theo `KIT_MODEL`; VFX theo `fx` id trong `render.ts`.
+6. Nếu muốn kit rơi trên map: thêm `kitSpawns` trong `map.ts`.
+7. `npm run typecheck`, `npm test`, `npm run balance` (200 trận/cặp).
 
 ## 7. Thêm hiệu ứng kỹ năng
 
-1. `packages/sim/src/types.ts`: thêm loại effect vào `AbilityEffectDef`/`EffectState` nếu cần field mới.
-2. `packages/sim/src/abilities.ts`: spawn/xử lý trong `tryCast` + `stepEffects`.
-3. `apps/client/src/render.ts` (`paintEffects`) hoặc `vfx.ts`: render.
+1. `packages/sim/src/skill.ts`: thêm field vào `HitDef`/`BuffDef`/`FieldDef` nếu cần.
+2. `packages/sim/src/abilities.ts`: spawn/xử lý trong `beginCastActive`/`executeCastHits`/`stepEffects`.
+3. `apps/client/src/render.ts` hoặc `vfx.ts`: thêm renderer theo `ability` id; telegraph theo `Pose.cast`.
 4. `packages/protocol` chỉ cần sửa nếu snapshot mang field mới.
-5. Typecheck + test damage/cooldown/tầm/LoS.
+5. Typecheck + test vùng trúng/cooldown/timeline/status.
 
 ## 8. Kiểm chứng
 
@@ -116,7 +115,7 @@ Test tự động chạy bằng `node:test` qua `tsx` (deterministic, không c�
 npm test        # tsx --test tests/*.test.ts
 ```
 
-Phạm vi: loot heal/swap, timeline zone, projectile swept, prediction reconcile, damage telemetry, đòn thường (splash/execute/shield), facing, và Burn/Mark/Sunder. Thêm test mới vào `tests/*.test.ts`.
+Phạm vi: loot heal/swap, zone, cast 3 pha (windup bị choáng, cooldown từ active, GCD), 3 kit × (basic + 4 skill), 5 hình vùng trúng, ramp, CC diminishing, wounded, evade/DR/shield, prediction reconcile. Thêm test mới vào `tests/*.test.ts`.
 
 Vẫn nên chạy:
 
@@ -127,12 +126,12 @@ npm -w @is/client run build
 
 Checklist tay:
 
-- [ ] Lobby hiện 3 kit; chọn; trận bắt đầu; đủ 12 slot.
+- [ ] Lobby hiện 3 kit; chọn; trận bắt đầu; đủ 20 slot.
 - [ ] Di chuyển, biên map, collision; bot di chuyển.
 - [ ] Giữ LMB: vòng tầm hiện; thả: ẩn ngay; đòn thường trúng target gần nhất/lock.
 - [ ] Tab/Shift+Tab đổi lock; lock mất khi chết/stealth/ra 30m.
 - [ ] Auto-walk khi target ở rìa tầm; root/stun không đi.
-- [ ] 4 skill mỗi kit: cooldown, damage, hiệu ứng, LoS.
+- [ ] 4 skill mỗi kit + đánh thường: timeline 3 pha, cooldown, damage, vùng trúng, status.
 - [ ] Loot heal/kit; swap 1s; bị đánh hủy swap; maxHp đổi đúng.
 - [ ] Zone đổi bán kính/damage; chết; kết quả; trận kế.
 - [ ] `?practice`: dummy, respawn, đổi máu, reset CD, DPS/log.

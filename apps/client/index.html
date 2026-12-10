@@ -27,9 +27,19 @@
             <div id="kitName"></div>
             <div id="hpTrack"><div id="hpFill"></div><span id="hpText"></span></div>
           </div>
-          <div id="stacks"></div>
         </div>
+        <div id="statusRow"></div>
+        <div id="castBar"><span id="castName"></span><i id="castFill"></i></div>
         <div id="skillbar"></div>
+      </div>
+      <div id="mobile">
+        <div id="mSkills">
+          <button class="mskill" data-mslot="0"></button>
+          <button class="mskill" data-mslot="1"></button>
+          <button class="mskill" data-mslot="2"></button>
+          <button class="mskill" data-mslot="3"></button>
+        </div>
+        <button id="mBasic"></button>
       </div>
       <div id="skillTip"></div>
       <div id="deadInfo">ĐÃ CHẾT — đang xem trận</div>
@@ -40,17 +50,22 @@
     <div id="practice">
       <h3>Phòng tập</h3>
       <div class="prow" id="pKits">
-        <button data-pkit="hoa_linh">Hỏa Linh</button>
-        <button data-pkit="hac_anh">Hắc Ảnh</button>
-        <button data-pkit="thiet_bich">Thiết Bích</button>
+        <button data-pkit="thai_hu_kiem_tong">Thái Hư Kiếm Tông</button>
+        <button data-pkit="ham_son_chuy_mon">Hám Sơn Chùy Môn</button>
+        <button data-pkit="xich_diem_long_bang">Xích Diễm Long Bang</button>
+        <button data-pkit="tay_khong">Tay không</button>
       </div>
       <label class="prow">Máu dummy
         <select id="pDummyHp"><option value="1000">1000</option><option value="2000" selected>2000</option><option value="5000">5000</option></select>
       </label>
       <div class="prow">
-        <button id="pResetCd">Reset CD (T)</button>
+        <button id="pNoCd">Không hồi chiêu (T)</button>
+        <button id="pBench">20 dummy</button>
+      </div>
+      <div class="prow">
         <button id="pHeal">Hồi máu (H)</button>
         <button id="pResetDummies">Hồi dummy (G)</button>
+        <button id="pHitbox">Hitbox (B)</button>
       </div>
       <div id="pStats"></div>
       <div id="pLog"></div>

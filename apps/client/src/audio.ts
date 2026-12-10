@@ -27,6 +27,7 @@ interface NoiseOpts {
   pan?: number;
   lowpass?: number;
   verb?: number;
+  delay?: number;
   level?: number;
   priority?: number;
 }
@@ -46,6 +47,7 @@ export class Sfx {
   private muted = false;
   private voices = 0;
   private last = new Map<string, number>();
+  private bankPitch = 1;
   private readonly maxVoices = 32;
   private readonly voiceReserve = 8;
 
@@ -90,7 +92,6 @@ export class Sfx {
       for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
       this.noise = nb;
 
-      // Continuous low beds, both silent until setAmbient/setStorm.
       const ambSrc = ctx.createBufferSource();
       ambSrc.buffer = nb;
       ambSrc.loop = true;
@@ -197,11 +198,12 @@ export class Sfx {
     if (level <= 0.01 || !this.claim(o.priority ?? 1)) return;
     const ctx = this.ctx!;
     const t0 = ctx.currentTime + (o.delay ?? 0);
+    const p = this.bankPitch;
 
     const osc = ctx.createOscillator();
     osc.type = o.type ?? 'sine';
-    osc.frequency.setValueAtTime(Math.max(1, o.from), t0);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(1, o.to), t0 + o.dur);
+    osc.frequency.setValueAtTime(Math.max(1, o.from * p), t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, o.to * p), t0 + o.dur);
 
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
@@ -213,7 +215,7 @@ export class Sfx {
     if (o.lowpass) {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = o.lowpass;
+      lp.frequency.value = o.lowpass * p;
       tail.connect(lp);
       tail = lp;
     }
@@ -229,16 +231,17 @@ export class Sfx {
     const level = Math.max(0, Math.min(1, o.level ?? 1));
     if (level <= 0.01 || !this.noise || !this.claim(o.priority ?? 1)) return;
     const ctx = this.ctx!;
-    const t0 = ctx.currentTime;
+    const t0 = ctx.currentTime + (o.delay ?? 0);
+    const p = this.bankPitch;
 
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
 
     const f = ctx.createBiquadFilter();
     f.type = o.type ?? 'bandpass';
-    f.frequency.setValueAtTime(Math.max(20, o.freq), t0);
+    f.frequency.setValueAtTime(Math.max(20, o.freq * p), t0);
     if (o.sweepTo) {
-      f.frequency.exponentialRampToValueAtTime(Math.max(20, o.sweepTo), t0 + o.dur);
+      f.frequency.exponentialRampToValueAtTime(Math.max(20, o.sweepTo * p), t0 + o.dur);
     }
     f.Q.value = o.q ?? 0.8;
 
@@ -251,7 +254,7 @@ export class Sfx {
     if (o.lowpass) {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = o.lowpass;
+      lp.frequency.value = o.lowpass * p;
       tail.connect(lp);
       tail = lp;
     }
@@ -264,138 +267,991 @@ export class Sfx {
     src.stop(t0 + o.dur + 0.02);
   }
 
-  basic(kind: 'projectile' | 'melee', pan = 0, level = 1, priority = 2): void {
-    if (level <= 0.01) return;
-    if (kind === 'melee') {
-      if (!this.gate('melee', 40, priority)) return;
-      this.noiseBurst({
-        dur: 0.16,
-        type: 'bandpass',
-        freq: 2400,
-        sweepTo: 500,
-        q: 1.2,
-        gain: 0.22,
-        pan,
-        verb: 0.06,
-        level,
-        priority,
-      });
-      this.tone({ from: 320, to: 110, dur: 0.08, type: 'sine', gain: 0.08, pan, level, priority });
-    } else {
-      if (!this.gate('shoot', 40, priority)) return;
-      this.tone({
-        from: 1250,
-        to: 260,
-        dur: 0.08,
-        type: 'sawtooth',
-        gain: 0.09,
-        pan,
-        verb: 0.05,
-        level,
-        priority,
-      });
-      this.noiseBurst({ dur: 0.04, type: 'highpass', freq: 2400, gain: 0.09, pan, level, priority });
+  /** Ability cast bank, keyed by ability id. */
+  skill(ability: string, pan = 0, level = 1): void {
+    if (level <= 0.01 || !this.gate(`skill:${ability}`, 45, 2)) return;
+    this.playBank(ability, pan, level);
+  }
+
+  /** Basic attack swing bank, keyed by basic id. Heavy (step 4) is lower and louder. */
+  basic(ability: string, pan = 0, level = 1, heavy = false): void {
+    if (level <= 0.01 || !this.gate(`basic:${ability}`, 35, 2)) return;
+    this.playBank(ability, pan, Math.min(1, level * (heavy ? 1.2 : 1)), heavy ? 0.8 : 1);
+  }
+
+  /** Weapon-specific hit sound; separate from the swing so both layers read. */
+  impact(ability: string, pan = 0, level = 1, heavy = false): void {
+    const l = Math.min(1, Math.max(0, level) * (heavy ? 1.25 : 1));
+    if (l < 0.03 || !this.gate(`impact:${ability}`, 28, 2)) return;
+    this.bankPitch = (heavy ? 0.78 : 1) + (Math.random() * 2 - 1) * 0.05;
+    try {
+      this.playImpact(ability, pan, l, heavy);
+    } finally {
+      this.bankPitch = 1;
     }
   }
 
-  cast(slot: number, pan = 0, level = 1, priority = 2): void {
-    if (level <= 0.01 || !this.gate(`cast${slot}`, 60, priority)) return;
-    switch (slot) {
-      case 0:
+  private playImpact(ability: string, pan: number, level: number, heavy: boolean): void {
+    switch (ability) {
+      case 'sword_basic':
+        this.noiseBurst({
+          dur: 0.05,
+          type: 'highpass',
+          freq: 4200,
+          q: 0.9,
+          gain: 0.13,
+          pan,
+          verb: 0.04,
+          level,
+          priority: 2,
+        });
+        this.noiseBurst({
+          dur: 0.1,
+          type: 'bandpass',
+          freq: 1800,
+          sweepTo: 620,
+          q: 1.3,
+          gain: 0.1,
+          pan,
+          verb: 0.06,
+          level,
+          priority: 2,
+        });
         this.tone({
-          from: 780,
-          to: 160,
+          from: 1500,
+          to: 880,
+          dur: 0.09,
+          type: 'triangle',
+          gain: 0.06,
+          pan,
+          verb: 0.12,
+          level,
+          priority: 2,
+        });
+        if (heavy) {
+          this.tone({
+            from: 130,
+            to: 46,
+            dur: 0.24,
+            type: 'sine',
+            gain: 0.16,
+            pan,
+            verb: 0.18,
+            level,
+            priority: 2,
+          });
+        }
+        break;
+
+      case 'hammer_basic':
+        this.noiseBurst({
+          dur: 0.18,
+          type: 'lowpass',
+          freq: 260,
+          sweepTo: 90,
+          q: 0.9,
+          gain: 0.2,
+          pan,
+          verb: 0.1,
+          level,
+          priority: 2,
+        });
+        this.tone({
+          from: 125,
+          to: 42,
           dur: 0.2,
-          type: 'sawtooth',
+          type: 'sine',
           gain: 0.16,
           pan,
           verb: 0.12,
           level,
-          priority,
+          priority: 2,
         });
         this.noiseBurst({
-          dur: 0.12,
-          freq: 700,
-          sweepTo: 300,
-          gain: 0.1,
+          dur: 0.08,
+          type: 'bandpass',
+          freq: 780,
+          sweepTo: 260,
+          q: 1.1,
+          gain: 0.08,
+          pan,
+          verb: 0.05,
+          level,
+          priority: 2,
+        });
+        if (heavy) {
+          this.tone({
+            from: 78,
+            to: 34,
+            dur: 0.4,
+            type: 'sine',
+            gain: 0.2,
+            pan,
+            verb: 0.24,
+            level,
+            priority: 2,
+          });
+        }
+        break;
+
+      case 'fire_basic':
+        this.noiseBurst({
+          dur: 0.16,
+          type: 'bandpass',
+          freq: 1100,
+          sweepTo: 240,
+          q: 0.7,
+          gain: 0.14,
+          pan,
+          verb: 0.08,
+          level,
+          priority: 2,
+        });
+        this.noiseBurst({
+          dur: 0.05,
+          type: 'highpass',
+          freq: 3000,
+          gain: 0.07,
+          pan,
+          verb: 0.04,
+          level,
+          priority: 2,
+        });
+        this.tone({
+          from: 320,
+          to: 96,
+          dur: 0.14,
+          type: 'triangle',
+          gain: 0.07,
           pan,
           verb: 0.1,
           level,
-          priority,
+          priority: 2,
         });
+        if (heavy) {
+          this.noiseBurst({
+            dur: 0.3,
+            type: 'lowpass',
+            freq: 190,
+            gain: 0.16,
+            pan,
+            verb: 0.16,
+            level,
+            priority: 2,
+          });
+        }
         break;
-      case 1:
+
+      case 'unarmed_basic':
+        this.noiseBurst({
+          dur: 0.09,
+          type: 'lowpass',
+          freq: 320,
+          sweepTo: 120,
+          q: 0.8,
+          gain: 0.18,
+          pan,
+          verb: 0.05,
+          level,
+          priority: 2,
+        });
         this.tone({
-          from: 200,
-          to: 620,
-          dur: 0.26,
+          from: 175,
+          to: 52,
+          dur: 0.13,
           type: 'sine',
           gain: 0.14,
           pan,
-          verb: 0.2,
+          verb: 0.06,
           level,
-          priority,
+          priority: 2,
         });
         this.noiseBurst({
-          dur: 0.2,
-          freq: 500,
-          sweepTo: 1400,
-          gain: 0.08,
+          dur: 0.05,
+          type: 'bandpass',
+          freq: 900,
+          q: 1.2,
+          gain: 0.07,
           pan,
-          verb: 0.15,
+          verb: 0.03,
           level,
-          priority,
+          priority: 2,
         });
+        if (heavy) {
+          this.tone({
+            from: 105,
+            to: 38,
+            dur: 0.26,
+            type: 'sine',
+            gain: 0.18,
+            pan,
+            verb: 0.14,
+            level,
+            priority: 2,
+          });
+        }
         break;
-      case 2:
-        this.tone({
-          from: 320,
-          to: 760,
-          dur: 0.18,
-          type: 'triangle',
-          gain: 0.14,
+
+      default:
+        this.noiseBurst({
+          dur: 0.06,
+          type: 'bandpass',
+          freq: 1200,
+          sweepTo: 500,
+          gain: 0.1,
           pan,
-          verb: 0.22,
           level,
-          priority,
+          priority: 2,
         });
         this.tone({
-          from: 1400,
-          to: 1800,
+          from: 180,
+          to: 60,
           dur: 0.12,
           type: 'sine',
-          gain: 0.05,
-          delay: 0.03,
+          gain: 0.12,
           pan,
-          verb: 0.25,
           level,
-          priority,
+          priority: 2,
         });
         break;
-      default:
-        this.tone({
-          from: 90,
-          to: 38,
-          dur: 0.9,
-          type: 'sine',
-          gain: 0.28,
-          pan,
-          verb: 0.35,
-          level,
-          priority,
-        });
-        this.noiseBurst({
-          dur: 0.6,
-          type: 'lowpass',
-          freq: 700,
-          q: 0.7,
-          gain: 0.16,
-          pan,
-          verb: 0.3,
-          level,
-          priority,
-        });
-        break;
+    }
+  }
+
+  private playBank(ability: string, pan: number, level: number, pitch = 1): void {
+    this.bankPitch = pitch + (Math.random() * 2 - 1) * 0.05;
+    try {
+      switch (ability) {
+        case 'sword_basic':
+          this.noiseBurst({
+            dur: 0.16,
+            type: 'bandpass',
+            freq: 3200,
+            sweepTo: 900,
+            q: 1.4,
+            gain: 0.16,
+            pan,
+            verb: 0.06,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 2100,
+            to: 1200,
+            dur: 0.09,
+            type: 'triangle',
+            gain: 0.06,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 150,
+            to: 70,
+            dur: 0.09,
+            type: 'sine',
+            gain: 0.1,
+            delay: 0.02,
+            pan,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'unarmed_basic':
+          this.noiseBurst({
+            dur: 0.12,
+            type: 'bandpass',
+            freq: 1500,
+            sweepTo: 520,
+            q: 0.8,
+            gain: 0.12,
+            pan,
+            verb: 0.04,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 260,
+            to: 140,
+            dur: 0.08,
+            type: 'triangle',
+            gain: 0.04,
+            pan,
+            verb: 0.04,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'sword_flying_blade':
+          this.tone({
+            from: 2400,
+            to: 2380,
+            dur: 0.38,
+            type: 'sine',
+            gain: 0.09,
+            pan,
+            verb: 0.28,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 3220,
+            to: 3180,
+            dur: 0.3,
+            type: 'triangle',
+            gain: 0.05,
+            delay: 0.01,
+            pan,
+            verb: 0.32,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.2,
+            type: 'bandpass',
+            freq: 2600,
+            sweepTo: 700,
+            q: 1.2,
+            gain: 0.08,
+            pan,
+            verb: 0.08,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 120,
+            to: 52,
+            dur: 0.2,
+            type: 'sine',
+            gain: 0.16,
+            delay: 0.12,
+            pan,
+            verb: 0.14,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'sword_twin_burst':
+          for (const d of [0, 0.18]) {
+            this.tone({
+              from: 250,
+              to: 58,
+              dur: 0.22,
+              type: 'sine',
+              gain: 0.16,
+              delay: d,
+              pan,
+              verb: 0.14,
+              level,
+              priority: 2,
+            });
+            this.noiseBurst({
+              dur: 0.16,
+              type: 'bandpass',
+              freq: 1800,
+              sweepTo: 400,
+              q: 1.1,
+              gain: 0.12,
+              delay: d,
+              pan,
+              verb: 0.12,
+              level,
+              priority: 2,
+            });
+          }
+          this.tone({
+            from: 620,
+            to: 1240,
+            dur: 0.24,
+            type: 'triangle',
+            gain: 0.05,
+            pan,
+            verb: 0.3,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.3,
+            type: 'highpass',
+            freq: 3000,
+            gain: 0.04,
+            pan,
+            verb: 0.3,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'sword_shield':
+          for (const [mult, gain] of [
+            [1, 0.07],
+            [1.5, 0.05],
+            [2, 0.035],
+          ] as const) {
+            this.tone({
+              from: 660 * mult,
+              to: 660 * mult,
+              dur: 1.1 - (mult - 1) * 0.2,
+              type: 'sine',
+              gain,
+              delay: (mult - 1) * 0.015,
+              pan,
+              verb: 0.5,
+              level,
+              priority: 2,
+            });
+          }
+          this.noiseBurst({
+            dur: 0.16,
+            type: 'highpass',
+            freq: 5200,
+            gain: 0.035,
+            pan,
+            verb: 0.4,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 330,
+            to: 330,
+            dur: 0.8,
+            type: 'triangle',
+            gain: 0.04,
+            pan,
+            verb: 0.45,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'sword_dash_pierce':
+          this.tone({
+            from: 400,
+            to: 2400,
+            dur: 0.18,
+            type: 'sawtooth',
+            gain: 0.12,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.18,
+            type: 'bandpass',
+            freq: 900,
+            sweepTo: 4200,
+            q: 1.5,
+            gain: 0.12,
+            pan,
+            verb: 0.08,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 180,
+            to: 58,
+            dur: 0.26,
+            type: 'sine',
+            gain: 0.15,
+            delay: 0.12,
+            pan,
+            verb: 0.16,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.12,
+            type: 'highpass',
+            freq: 3000,
+            gain: 0.05,
+            delay: 0.14,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'hammer_basic':
+          this.noiseBurst({
+            dur: 0.22,
+            type: 'lowpass',
+            freq: 700,
+            sweepTo: 140,
+            gain: 0.2,
+            pan,
+            verb: 0.06,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 110,
+            to: 44,
+            dur: 0.2,
+            type: 'sine',
+            gain: 0.22,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.1,
+            type: 'bandpass',
+            freq: 1500,
+            sweepTo: 300,
+            q: 2,
+            gain: 0.12,
+            delay: 0.03,
+            pan,
+            verb: 0.05,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'hammer_leap':
+          this.tone({
+            from: 140,
+            to: 34,
+            dur: 0.6,
+            type: 'sawtooth',
+            gain: 0.2,
+            lowpass: 400,
+            pan,
+            verb: 0.3,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.55,
+            type: 'lowpass',
+            freq: 1400,
+            sweepTo: 90,
+            gain: 0.2,
+            pan,
+            verb: 0.25,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.08,
+            type: 'highpass',
+            freq: 3500,
+            gain: 0.09,
+            delay: 0.02,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'hammer_whirl':
+          this.tone({
+            from: 180,
+            to: 260,
+            dur: 0.9,
+            type: 'sawtooth',
+            gain: 0.07,
+            lowpass: 700,
+            pan,
+            verb: 0.16,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 360,
+            to: 520,
+            dur: 0.8,
+            type: 'triangle',
+            gain: 0.045,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.9,
+            type: 'bandpass',
+            freq: 700,
+            sweepTo: 1400,
+            q: 2,
+            gain: 0.09,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.9,
+            type: 'bandpass',
+            freq: 1400,
+            sweepTo: 500,
+            q: 2,
+            gain: 0.05,
+            delay: 0.02,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'hammer_guard':
+          for (const [hz, gain, dur] of [
+            [392, 0.07, 1.2],
+            [588, 0.05, 1.0],
+            [784, 0.035, 0.8],
+          ] as const) {
+            this.tone({
+              from: hz,
+              to: hz,
+              dur,
+              type: 'sine',
+              gain,
+              pan,
+              verb: 0.45,
+              level,
+              priority: 2,
+            });
+          }
+          this.noiseBurst({
+            dur: 0.06,
+            type: 'bandpass',
+            freq: 2200,
+            q: 1.5,
+            gain: 0.06,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 196,
+            to: 196,
+            dur: 0.85,
+            type: 'triangle',
+            gain: 0.03,
+            pan,
+            verb: 0.4,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'hammer_roar':
+          this.tone({
+            from: 90,
+            to: 55,
+            dur: 0.7,
+            type: 'sawtooth',
+            gain: 0.14,
+            lowpass: 500,
+            pan,
+            verb: 0.25,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 170,
+            to: 110,
+            dur: 0.6,
+            type: 'sawtooth',
+            gain: 0.08,
+            lowpass: 700,
+            delay: 0.03,
+            pan,
+            verb: 0.25,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 320,
+            to: 180,
+            dur: 0.45,
+            type: 'triangle',
+            gain: 0.05,
+            delay: 0.04,
+            pan,
+            verb: 0.3,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.7,
+            type: 'lowpass',
+            freq: 500,
+            sweepTo: 160,
+            gain: 0.18,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.35,
+            type: 'bandpass',
+            freq: 900,
+            sweepTo: 300,
+            gain: 0.06,
+            delay: 0.12,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'fire_basic':
+          this.noiseBurst({
+            dur: 0.2,
+            type: 'bandpass',
+            freq: 1100,
+            sweepTo: 350,
+            q: 0.9,
+            gain: 0.16,
+            pan,
+            verb: 0.06,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.05,
+            type: 'highpass',
+            freq: 2500,
+            gain: 0.05,
+            delay: 0.03,
+            pan,
+            verb: 0.05,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 220,
+            to: 90,
+            dur: 0.16,
+            type: 'triangle',
+            gain: 0.05,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'fire_dragon_fan':
+          this.tone({
+            from: 70,
+            to: 110,
+            dur: 0.5,
+            type: 'sawtooth',
+            gain: 0.16,
+            lowpass: 300,
+            pan,
+            verb: 0.25,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.55,
+            type: 'lowpass',
+            freq: 350,
+            sweepTo: 120,
+            gain: 0.18,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 180,
+            to: 300,
+            dur: 0.35,
+            type: 'sawtooth',
+            gain: 0.07,
+            lowpass: 900,
+            delay: 0.1,
+            pan,
+            verb: 0.25,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.25,
+            type: 'bandpass',
+            freq: 700,
+            sweepTo: 1600,
+            gain: 0.06,
+            delay: 0.15,
+            pan,
+            verb: 0.15,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'fire_bind':
+          this.noiseBurst({
+            dur: 0.5,
+            type: 'highpass',
+            freq: 3800,
+            q: 1.5,
+            gain: 0.13,
+            pan,
+            verb: 0.08,
+            level,
+            priority: 2,
+          });
+          this.noiseBurst({
+            dur: 0.3,
+            type: 'highpass',
+            freq: 5200,
+            q: 1.5,
+            gain: 0.07,
+            delay: 0.1,
+            pan,
+            verb: 0.08,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 2600,
+            to: 3400,
+            dur: 0.3,
+            type: 'sine',
+            gain: 0.035,
+            pan,
+            verb: 0.15,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 90,
+            to: 50,
+            dur: 0.2,
+            type: 'sine',
+            gain: 0.1,
+            delay: 0.35,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'fire_drunken_step':
+          for (const [i, from, to] of [
+            [0, 380, 620],
+            [1, 300, 520],
+            [2, 420, 700],
+          ] as const) {
+            this.tone({
+              from,
+              to,
+              dur: 0.09,
+              type: 'sine',
+              gain: 0.1,
+              delay: i * 0.12,
+              pan,
+              verb: 0.12,
+              level,
+              priority: 2,
+            });
+          }
+          this.noiseBurst({
+            dur: 0.3,
+            type: 'lowpass',
+            freq: 500,
+            gain: 0.06,
+            pan,
+            verb: 0.05,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 180,
+            to: 120,
+            dur: 0.15,
+            type: 'triangle',
+            gain: 0.05,
+            delay: 0.35,
+            pan,
+            verb: 0.1,
+            level,
+            priority: 2,
+          });
+          break;
+
+        case 'fire_field':
+          this.noiseBurst({
+            dur: 1.2,
+            type: 'lowpass',
+            freq: 220,
+            gain: 0.12,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          this.tone({
+            from: 90,
+            to: 70,
+            dur: 1.1,
+            type: 'sawtooth',
+            gain: 0.08,
+            lowpass: 300,
+            pan,
+            verb: 0.2,
+            level,
+            priority: 2,
+          });
+          for (const d of [0.1, 0.3, 0.5, 0.75]) {
+            this.noiseBurst({
+              dur: 0.04,
+              type: 'highpass',
+              freq: 2800,
+              gain: 0.06,
+              delay: d,
+              pan,
+              level,
+              priority: 2,
+            });
+          }
+          for (const d of [0.2, 0.65]) {
+            this.tone({
+              from: 300,
+              to: 700,
+              dur: 0.12,
+              type: 'triangle',
+              gain: 0.07,
+              delay: d,
+              pan,
+              verb: 0.15,
+              level,
+              priority: 2,
+            });
+            this.noiseBurst({
+              dur: 0.12,
+              type: 'bandpass',
+              freq: 900,
+              sweepTo: 300,
+              gain: 0.08,
+              delay: d + 0.02,
+              pan,
+              verb: 0.1,
+              level,
+              priority: 2,
+            });
+          }
+          break;
+      }
+    } finally {
+      this.bankPitch = 1;
     }
   }
 

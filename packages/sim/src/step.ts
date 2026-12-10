@@ -1,19 +1,33 @@
 import {
   PLAYER_ACCEL,
-  PLAYER_MAX_HP,
   PLAYER_SEPARATION,
   PLAYER_SPEED,
   TICK_DT,
   TICK_RATE,
 } from './constants';
 import { moveAndCollide } from './collision';
-import { stepEffects, stepStatuses, tryBasicAttack, tryCast, damagePlayer } from './abilities';
-import { KITS } from './kit';
+import {
+  beginCastActive,
+  damagePlayer,
+  executeCastHits,
+  healPlayer,
+  stepEffects,
+  stepStatusTimers,
+  tryBasicAttack,
+  tryCast,
+} from './abilities';
+import { KITS, abilityById, basicById } from './kits';
 import { zoneForTick } from './zone';
+import type { MoveDef } from './skill';
 import type { MapData, MatchState, PlayerInput, PlayerState, StepOptions } from './types';
 
-export function createPlayer(id: string, x: number, z: number, kit = 'hoa_linh'): PlayerState {
-  const maxHp = KITS[kit]?.hp ?? PLAYER_MAX_HP;
+export function createPlayer(
+  id: string,
+  x: number,
+  z: number,
+  kit = 'tay_khong',
+): PlayerState {
+  const def = KITS[kit] ?? KITS.tay_khong;
   return {
     id,
     x,
@@ -21,27 +35,33 @@ export function createPlayer(id: string, x: number, z: number, kit = 'hoa_linh')
     vx: 0,
     vz: 0,
     yaw: 0,
-    hp: maxHp,
-    maxHp,
+    hp: def.hp,
+    maxHp: def.hp,
+    atk: def.atk,
     ack: 0,
-    kit,
+    kit: def.id,
     cd: [0, 0, 0, 0],
     atkCd: 0,
+    gcdTicks: 0,
+    cast: null,
+    nextCastId: 1,
     shield: 0,
     shieldTicks: 0,
     rootTicks: 0,
     stunTicks: 0,
-    stealthTicks: 0,
-    stacks: 0,
-    stackTicks: 0,
-    burnStacks: 0,
-    burnTicks: 0,
-    burnOwner: '',
-    markTicks: 0,
-    markOwner: '',
-    sunderTicks: 0,
-    domeTicks: 0,
-    domeReduction: 0,
+    woundedTicks: 0,
+    slowTicks: 0,
+    slowPct: 0,
+    evadeTicks: 0,
+    evadePct: 0,
+    drTicks: 0,
+    drPct: 0,
+    speedTicks: 0,
+    speedPct: 0,
+    combo: 0,
+    comboTicks: 0,
+    ccCount: 0,
+    ccTick: 0,
     swapTicks: 0,
     swapKit: '',
     swapCd: [0, 0, 0, 0],
@@ -68,6 +88,7 @@ export function createMatch(ids: string[], map: MapData): MatchState {
     hits: [],
     kills: [],
     actions: [],
+    castHits: {},
   };
 }
 
@@ -90,82 +111,228 @@ export function idleInput(p: PlayerState): PlayerInput {
   };
 }
 
-export function stepPlayer(
+function completeSwap(p: PlayerState): void {
+  p.kit = p.swapKit;
+  p.cd = [p.swapCd[0], p.swapCd[1], p.swapCd[2], p.swapCd[3]];
+  const def = KITS[p.kit];
+  if (def) {
+    const ratio = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+    p.maxHp = def.hp;
+    p.atk = def.atk;
+    p.hp = p.alive
+      ? Math.min(p.maxHp, Math.max(1, Math.round(def.hp * ratio)))
+      : p.hp;
+  }
+  p.swapKit = '';
+  p.swapCd = [0, 0, 0, 0];
+  p.cast = null;
+  p.gcdTicks = 0;
+  p.combo = 0;
+  p.comboTicks = 0;
+  p.woundedTicks = 0;
+  p.slowTicks = 0;
+  p.slowPct = 0;
+  p.evadeTicks = 0;
+  p.evadePct = 0;
+  p.drTicks = 0;
+  p.drPct = 0;
+  p.speedTicks = 0;
+  p.speedPct = 0;
+  p.ccCount = 0;
+  p.ccTick = 0;
+}
+
+function travelStep(
+  p: PlayerState,
+  c: NonNullable<PlayerState['cast']>,
+  move: MoveDef,
+  dt: number,
+  pointCast: boolean,
+  map: MapData,
+): void {
+  const travel = move.travel;
+  if (!travel) return;
+  const per = travel.speed * dt;
+  const done = Math.max(0, c.elapsed - 1) * per;
+  let total = travel.distance;
+  if (pointCast) {
+    const aim = Math.hypot(c.x - c.sx, c.z - c.sz);
+    if (aim > 0.01) total = Math.min(total, aim);
+  }
+  const step = Math.min(per, total - done);
+  if (step <= 0) return;
+  p.vx = 0;
+  p.vz = 0;
+  moveAndCollide(p, c.dx * step, c.dz * step, map);
+}
+
+function advanceCast(
+  state: MatchState,
   p: PlayerState,
   input: PlayerInput,
   map: MapData,
   dt: number,
+  stunned: boolean,
+  rooted: boolean,
+): boolean {
+  const c = p.cast;
+  if (!c) return false;
+  const ab = c.slot === -1 ? undefined : abilityById(c.ability);
+  const basic = c.slot === -1 ? basicById(c.ability) : undefined;
+  const def = ab ?? basic;
+  if (!def) {
+    p.cast = null;
+    return false;
+  }
+  const move = ab?.move;
+
+  if (stunned && (c.phase !== 'active' || move?.channel)) {
+    p.cast = null;
+    return false;
+  }
+
+  if (c.phase === 'windup') {
+    c.ticks--;
+    if (c.ticks <= 0) beginCastActive(state, p);
+    return false;
+  }
+
+  if (c.phase === 'active') {
+    c.elapsed++;
+    c.ticks--;
+    executeCastHits(state, p);
+    let travelled = false;
+    if (move?.travel && !rooted) {
+      travelStep(p, c, move, dt, ab?.cast === 'point', map);
+      travelled = true;
+    }
+    if (c.ticks <= 0) {
+      c.phase = 'recovery';
+      // The weapon cycle, not the clip fragment, decides when the swing ends.
+      c.ticks = basic
+        ? Math.max(
+            0,
+            Math.ceil(basic.cycle * TICK_RATE) -
+              Math.ceil(basic.timeline.windup * TICK_RATE) -
+              Math.ceil(basic.timeline.active * TICK_RATE),
+          )
+        : Math.ceil(def.timeline.recovery * TICK_RATE);
+      if (c.ticks <= 0) p.cast = null;
+    }
+    return travelled;
+  }
+
+  if (stunned) {
+    p.cast = null;
+    return false;
+  }
+  if ((input.moveX !== 0 || input.moveZ !== 0) && !move?.keepRecovery) {
+    p.cast = null;
+    return false;
+  }
+  c.ticks--;
+  if (c.ticks <= 0) p.cast = null;
+  return false;
+}
+
+export function stepPlayer(
+  state: MatchState,
+  p: PlayerState,
+  input: PlayerInput,
+  map: MapData,
+  dt = TICK_DT,
 ): void {
   if (!p.alive) return;
 
   for (let i = 0; i < 4; i++) if (p.cd[i] > 0) p.cd[i]--;
   if (p.atkCd > 0) p.atkCd--;
-  if (p.shieldTicks > 0) {
-    p.shieldTicks--;
-    if (p.shieldTicks === 0) p.shield = 0;
-  }
+  if (p.gcdTicks > 0) p.gcdTicks--;
 
-  const stealthed = p.stealthTicks > 0;
-  if (p.stealthTicks > 0) p.stealthTicks--;
   const stunned = p.stunTicks > 0;
-  if (p.stunTicks > 0) p.stunTicks--;
   const rooted = p.rootTicks > 0;
-  if (p.rootTicks > 0) p.rootTicks--;
-  if (p.domeTicks > 0) p.domeTicks--;
-  if (p.stackTicks > 0) {
-    p.stackTicks--;
-    if (p.stackTicks === 0) p.stacks = 0;
-  }
+  const slowed = p.slowTicks > 0;
+  const hasted = p.speedTicks > 0;
+  stepStatusTimers(p);
   if (p.swapTicks > 0) {
     p.swapTicks--;
-    if (p.swapTicks === 0 && p.swapKit) {
-      p.kit = p.swapKit;
-      p.cd = [p.swapCd[0], p.swapCd[1], p.swapCd[2], p.swapCd[3]];
-
-      const kit = KITS[p.kit];
-      if (kit) {
-        p.maxHp = kit.hp;
-        if (p.hp > p.maxHp) p.hp = p.maxHp;
-        if (kit.passive.kind !== 'stack_basic') {
-          p.stacks = 0;
-          p.stackTicks = 0;
-        }
-      }
-
-      p.swapKit = '';
-      p.swapCd = [0, 0, 0, 0];
-    }
+    if (p.swapTicks === 0 && p.swapKit) completeSwap(p);
   }
 
-  const held = rooted || stunned;
-  let mx = held ? 0 : input.moveX;
-  let mz = held ? 0 : input.moveZ;
-  const len = Math.hypot(mx, mz);
+  const def = KITS[p.kit];
+  const baseSpeed = def?.speed ?? PLAYER_SPEED;
+  const speedMul = (hasted ? 1 + p.speedPct : 1) * (slowed ? 1 - p.slowPct : 1);
+
+  let travelled = false;
+  if (p.cast) {
+    travelled = advanceCast(state, p, input, map, dt, stunned, rooted);
+  }
+
+  let mx = input.moveX;
+  let mz = input.moveZ;
+  let len = Math.hypot(mx, mz);
   if (len > 1) {
     mx /= len;
     mz /= len;
+    len = 1;
+  }
+  if (stunned || rooted) {
+    mx = 0;
+    mz = 0;
+    len = 0;
   }
 
-  const speed = PLAYER_SPEED * (stealthed ? 1.2 : 1);
-  const targetVx = mx * speed;
-  const targetVz = mz * speed;
-
-  let ax = targetVx - p.vx;
-  let az = targetVz - p.vz;
-  const al = Math.hypot(ax, az);
-  const maxDv = PLAYER_ACCEL * dt;
-  if (al > maxDv && al > 0) {
-    ax = (ax / al) * maxDv;
-    az = (az / al) * maxDv;
+  let speed = baseSpeed * speedMul;
+  const cast = p.cast;
+  if (cast) {
+    const ab = cast.slot === -1 ? undefined : abilityById(cast.ability);
+    if (cast.phase === 'windup') {
+      // Melee basics step into the target while winding up ("bước nửa bước",
+      // "bước tới đẩy chưởng"); otherwise body separation plus a fleeing
+      // target puts every cone hit permanently out of reach.
+      const basic = cast.slot === -1 ? basicById(cast.ability) : undefined;
+      const lunges = basic?.hits.some((hit) => hit.shape === 'cone') ?? false;
+      if (lunges && !stunned && !rooted) {
+        const target = cast.targetId
+          ? state.players.find((o) => o.id === cast.targetId)
+          : undefined;
+        const dx = target ? target.x - p.x : cast.dx;
+        const dz = target ? target.z - p.z : cast.dz;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.01) {
+          mx = dx / d;
+          mz = dz / d;
+        }
+        speed = baseSpeed * speedMul;
+      } else {
+        speed = 0;
+      }
+    } else if (cast.phase === 'active') {
+      if (ab?.move?.travel) speed = 0;
+      else speed = baseSpeed * (ab?.move?.activeSpeed ?? 0) * speedMul;
+    } else if (ab?.move?.keepRecovery) {
+      speed = baseSpeed * speedMul;
+    } else {
+      speed = 0;
+    }
   }
-  p.vx += ax;
-  p.vz += az;
 
-  moveAndCollide(p, p.vx * dt, p.vz * dt, map);
+  if (!travelled) {
+    const targetVx = mx * speed;
+    const targetVz = mz * speed;
+    let ax = targetVx - p.vx;
+    let az = targetVz - p.vz;
+    const al = Math.hypot(ax, az);
+    const maxDv = PLAYER_ACCEL * dt;
+    if (al > maxDv && al > 0) {
+      ax = (ax / al) * maxDv;
+      az = (az / al) * maxDv;
+    }
+    p.vx += ax;
+    p.vz += az;
+    moveAndCollide(p, p.vx * dt, p.vz * dt, map);
+  }
 
-  // Facing follows movement only outside combat actions; while attack is held,
-  // keep the last attack facing instead of snapping back every tick.
-  if (len > 0 && !input.attack && !input.cast) p.yaw = Math.atan2(mx, mz);
+  if (!p.cast && !input.attack && len > 0) p.yaw = Math.atan2(mx, mz);
   p.ack = input.seq;
 }
 
@@ -180,8 +347,9 @@ function stepPlayerAndDropKit(
   const prevKit = p.kit;
   const prevCd: [number, number, number, number] = [p.cd[0], p.cd[1], p.cd[2], p.cd[3]];
   const wasSwapping = p.swapTicks > 0;
-  stepPlayer(p, input, map, TICK_DT);
+  stepPlayer(state, p, input, map, TICK_DT);
   if (!dropKit || !wasSwapping || p.swapTicks !== 0 || p.kit === prevKit) return;
+  if (prevKit === 'tay_khong') return;
   state.loot.push({
     id: state.nextLootId++,
     kind: 'kit',
@@ -200,7 +368,7 @@ function pickUpLoot(state: MatchState, interactIds: Set<string>): void {
       const item = state.loot[i];
       if (item.kind !== 'heal' || p.hp >= p.maxHp) continue;
       if (Math.hypot(p.x - item.x, p.z - item.z) > 1.2) continue;
-      p.hp = Math.min(p.maxHp, p.hp + 300);
+      healPlayer(p, 300);
       state.loot.splice(i, 1);
     }
 
@@ -325,7 +493,6 @@ export function stepMatch(
   if (options.loot !== false) pickUpLoot(state, interactIds);
   if (options.zone !== false) applyZone(state);
   stepEffects(state, map);
-  stepStatuses(state);
 
   if (options.end !== false && !state.ended && state.players.length > 1) {
     const alive = state.players.filter((p) => p.alive);

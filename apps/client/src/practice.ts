@@ -1,49 +1,93 @@
-import { KITS, TICK_DT, createPlayer, stepMatch } from '@is/sim';
-import type { MapData, MatchState, PlayerInput, PlayerState } from '@is/sim';
+import { KIT_IDS, KITS, TICK_DT, createPlayer, stepMatch } from '@is/sim';
+import type {
+  ActionEvent,
+  CastInput,
+  MapData,
+  MatchState,
+  PlayerInput,
+  PlayerState,
+} from '@is/sim';
 import type { EffectPose, Pose } from './predict';
 
 const RESPAWN_MS = 1000;
-const DUMMY_KITS = ['hoa_linh', 'hac_anh', 'thiet_bich'] as const;
 const DUMMY_SPAWNS = [
   { x: 0, z: 4.5 },
   { x: 4.2, z: -2 },
   { x: -4.2, z: -2 },
 ] as const;
+const BENCH_COLS = 5;
+const BENCH_ROWS = 4;
 
-/** Local, serverless practice arena with three respawning target dummies. */
+function castPose(p: PlayerState): Pose['cast'] {
+  const c = p.cast;
+  if (!c) return null;
+  return {
+    ability: c.ability,
+    slot: c.slot,
+    phase: c.phase,
+    ticks: c.ticks,
+    step: c.step,
+    x: c.x,
+    z: c.z,
+    dx: c.dx,
+    dz: c.dz,
+  };
+}
+
+function clearCombat(p: PlayerState): void {
+  p.cast = null;
+  p.gcdTicks = 0;
+  p.shield = 0;
+  p.shieldTicks = 0;
+  p.rootTicks = 0;
+  p.stunTicks = 0;
+  p.woundedTicks = 0;
+  p.slowTicks = 0;
+  p.slowPct = 0;
+  p.evadeTicks = 0;
+  p.evadePct = 0;
+  p.drTicks = 0;
+  p.drPct = 0;
+  p.speedTicks = 0;
+  p.speedPct = 0;
+  p.combo = 0;
+  p.comboTicks = 0;
+  p.ccCount = 0;
+  p.ccTick = 0;
+}
+
+function resetCooldowns(p: PlayerState): void {
+  p.cd = [0, 0, 0, 0];
+  p.atkCd = 0;
+  p.gcdTicks = 0;
+}
+
+/** Local, serverless practice arena with respawning target dummies. */
 export class Practice {
   readonly state: MatchState;
   readonly player: PlayerState;
 
   private readonly map: MapData;
-  private readonly dummies: PlayerState[] = [];
-  private readonly homes: Record<string, { x: number; z: number }> = {};
+  private dummies: PlayerState[] = [];
+  private homes: Record<string, { x: number; z: number }> = {};
   private readonly respawnAt = new Map<string, number>();
   private dummyHp: number;
+  private noCooldown = false;
+  private benchmark = false;
   private acc = 0;
   private seq = 0;
+  /** One-shot cast buffered until the next simulation tick consumes it. */
+  private queuedCast: CastInput | null = null;
 
   constructor(map: MapData, kit: string, dummyHp = 2000) {
     this.map = map;
     this.dummyHp = dummyHp;
 
-    const player = createPlayer('you', 0, 0, kit);
-    this.player = player;
-
-    for (let i = 0; i < DUMMY_KITS.length; i++) {
-      const id = `d${i + 1}`;
-      const spawn = DUMMY_SPAWNS[i];
-      const dummy = createPlayer(id, spawn.x, spawn.z, DUMMY_KITS[i]);
-      dummy.isBot = true;
-      dummy.maxHp = dummyHp;
-      dummy.hp = dummyHp;
-      this.dummies.push(dummy);
-      this.homes[id] = { x: spawn.x, z: spawn.z };
-    }
-
+    this.player = createPlayer('you', 0, 0, kit);
+    this.buildDummies();
     this.state = {
       tick: 0,
-      players: [player, ...this.dummies],
+      players: [this.player, ...this.dummies],
       effects: [],
       nextEffectId: 1,
       loot: [],
@@ -53,24 +97,58 @@ export class Practice {
       hits: [],
       kills: [],
       actions: [],
+      castHits: {},
     };
+  }
+
+  private benchPosition(index: number): { x: number; z: number } {
+    const col = index % BENCH_COLS;
+    const row = Math.floor(index / BENCH_COLS);
+    return {
+      x: (col - (BENCH_COLS - 1) / 2) * 2.4,
+      z: 4.5 + row * 2,
+    };
+  }
+
+  private buildDummies(): void {
+    this.dummies = [];
+    this.homes = {};
+    this.respawnAt.clear();
+    const count = this.benchmark ? BENCH_COLS * BENCH_ROWS : DUMMY_SPAWNS.length;
+    for (let i = 0; i < count; i++) {
+      const pos = this.benchmark ? this.benchPosition(i) : DUMMY_SPAWNS[i];
+      const kit = KIT_IDS[i % KIT_IDS.length];
+      const dummy = createPlayer(`d${i + 1}`, pos.x, pos.z, kit);
+      dummy.isBot = true;
+      dummy.maxHp = this.dummyHp;
+      dummy.hp = this.dummyHp;
+      this.dummies.push(dummy);
+      this.homes[dummy.id] = { x: pos.x, z: pos.z };
+    }
   }
 
   step(input: PlayerInput, dt: number): void {
     this.checkRespawns();
+    if (input.cast) this.queuedCast = input.cast;
     this.acc += dt;
 
     while (this.acc >= TICK_DT) {
       this.acc -= TICK_DT;
-      const queued: PlayerInput = { ...input, seq: ++this.seq };
+      if (this.noCooldown) resetCooldowns(this.player);
+      const queued: PlayerInput = {
+        ...input,
+        cast: this.queuedCast ?? undefined,
+        seq: ++this.seq,
+      };
+      this.queuedCast = null;
       stepMatch(this.state, new Map([['you', [queued]]]), this.map, {
         zone: false,
         loot: false,
         end: false,
       });
-      // Practice has no pickups; discard the kit a dead dummy drops.
+      if (this.noCooldown) resetCooldowns(this.player);
+      // Practice has no pickups; discard anything a dead dummy drops.
       if (this.state.loot.length > 0) this.state.loot = [];
-      this.state.actions = [];
       this.trackDeaths();
     }
 
@@ -88,11 +166,15 @@ export class Practice {
         maxHp: d.maxHp,
         alive: d.alive,
         shield: d.shield,
-        domeTicks: d.domeTicks,
-        burnStacks: d.burnStacks,
-        marked: d.markTicks > 0,
-        sunder: d.sunderTicks > 0,
         kit: d.kit,
+        dr: d.drTicks > 0,
+        wounded: d.woundedTicks > 0,
+        slowed: d.slowTicks > 0,
+        evading: d.evadeTicks > 0,
+        stunned: d.stunTicks > 0,
+        rooted: d.rootTicks > 0,
+        combo: d.combo,
+        cast: castPose(d),
       });
     }
     return out;
@@ -104,42 +186,59 @@ export class Practice {
       out.set(e.id, {
         id: e.id,
         kind: e.kind,
+        ability: e.ability,
+        shape: e.shape,
         x: e.x,
         z: e.z,
+        vx: e.vx,
+        vz: e.vz,
         radius: e.radius,
+        angle: e.angle,
+        length: e.length,
+        ttl: e.ttl,
         delay: e.delay,
         owner: e.owner,
         cid: e.cid,
         slot: e.slot,
-        kit: e.kit,
       });
     }
     return out;
   }
 
   resetCooldowns(): void {
-    this.player.cd = [0, 0, 0, 0];
-    this.player.atkCd = 0;
+    resetCooldowns(this.player);
+  }
+
+  setNoCooldown(on: boolean): void {
+    this.noCooldown = on;
+    if (on) resetCooldowns(this.player);
+  }
+
+  isNoCooldown(): boolean {
+    return this.noCooldown;
+  }
+
+  setBenchmark(on: boolean): void {
+    if (this.benchmark === on) return;
+    this.benchmark = on;
+    this.buildDummies();
+    this.state.players = [this.player, ...this.dummies];
+    this.state.effects = [];
+    this.state.hits = [];
+    this.state.actions = [];
+    this.state.castHits = {};
+  }
+
+  isBenchmark(): boolean {
+    return this.benchmark;
   }
 
   heal(): void {
     const p = this.player;
     p.hp = p.maxHp;
     p.alive = true;
-    p.rootTicks = 0;
-    p.stunTicks = 0;
-    p.shield = 0;
-    p.shieldTicks = 0;
-    p.domeTicks = 0;
-    p.domeReduction = 0;
-    p.stacks = 0;
-    p.stackTicks = 0;
-    p.burnStacks = 0;
-    p.burnTicks = 0;
-    p.burnOwner = '';
-    p.markTicks = 0;
-    p.markOwner = '';
-    p.sunderTicks = 0;
+    clearCombat(p);
+    resetCooldowns(p);
     p.swapTicks = 0;
     p.swapKit = '';
     p.swapCd = [0, 0, 0, 0];
@@ -153,22 +252,16 @@ export class Practice {
   setKit(kit: string): void {
     const p = this.player;
     const def = KITS[kit];
+    if (!def) return;
     p.kit = kit;
-    if (def) p.maxHp = def.hp;
+    p.maxHp = def.hp;
+    p.atk = def.atk;
     p.hp = p.maxHp;
-    p.cd = [0, 0, 0, 0];
-    p.atkCd = 0;
+    clearCombat(p);
+    resetCooldowns(p);
     p.swapTicks = 0;
     p.swapKit = '';
     p.swapCd = [0, 0, 0, 0];
-    p.stacks = 0;
-    p.stackTicks = 0;
-    p.burnStacks = 0;
-    p.burnTicks = 0;
-    p.burnOwner = '';
-    p.markTicks = 0;
-    p.markOwner = '';
-    p.sunderTicks = 0;
   }
 
   setDummyHp(hp: number): void {
@@ -188,6 +281,12 @@ export class Practice {
     const hits = this.state.hits;
     this.state.hits = [];
     return hits;
+  }
+
+  drainActions(): ActionEvent[] {
+    const actions = this.state.actions;
+    this.state.actions = [];
+    return actions;
   }
 
   private trackDeaths(): void {
@@ -223,25 +322,9 @@ export class Practice {
     d.maxHp = this.dummyHp;
     d.hp = d.maxHp;
     d.alive = true;
-    d.cd = [0, 0, 0, 0];
-    d.atkCd = 0;
-    d.shield = 0;
-    d.shieldTicks = 0;
-    d.rootTicks = 0;
-    d.stunTicks = 0;
-    d.stealthTicks = 0;
-    d.stacks = 0;
-    d.stackTicks = 0;
-    d.burnStacks = 0;
-    d.burnTicks = 0;
-    d.burnOwner = '';
-    d.markTicks = 0;
-    d.markOwner = '';
-    d.sunderTicks = 0;
-    d.domeTicks = 0;
-    d.domeReduction = 0;
-    d.swapTicks = 0;
-    d.swapKit = '';
-    d.swapCd = [0, 0, 0, 0];
+    clearCombat(d);
+    resetCooldowns(d);
+    d.kills = 0;
+    d.damageDealt = 0;
   }
 }

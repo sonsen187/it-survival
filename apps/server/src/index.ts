@@ -12,12 +12,14 @@ import {
   type MatchState,
   type PlayerInput,
   type PlayerState,
+  type Vec2,
 } from '@is/sim';
 import type { ClientMsg, LobbyMsg, ServerMsg } from '@is/protocol';
 import { botInput, makeBrain, type BotBrain } from './bot';
 
 const PORT = Number(process.env.PORT ?? 8080);
-const SLOTS = 12;
+const SLOTS = 20;
+const DEFAULT_KIT = 'tay_khong';
 const AOI_RADIUS = 72;
 const AOI_R2 = AOI_RADIUS * AOI_RADIUS;
 const MSG_BUCKET_CAP = 120;
@@ -77,6 +79,19 @@ function sendLobbies(): void {
   }
 }
 
+/**
+ * ARENA has 12 ring spawns; extra 20-slot players wrap inward in rings of
+ * 2.5m so nobody starts stacked inside the same body.
+ */
+function spawnFor(spawns: Vec2[], index: number): Vec2 {
+  const base = spawns[index % spawns.length];
+  const ring = Math.floor(index / spawns.length);
+  if (ring === 0) return base;
+  const r = Math.max(1e-3, Math.hypot(base.x, base.z));
+  const scale = Math.max(0, (r - ring * 2.5) / r);
+  return { x: base.x * scale, z: base.z * scale };
+}
+
 function startMatch(now: number): void {
   const participants = [...humans.values()].filter((h) => !queued.has(h.ws));
   if (participants.length === 0) {
@@ -93,7 +108,7 @@ function startMatch(now: number): void {
 
   let si = 0;
   for (const h of participants) {
-    const s = spawns[si++ % spawns.length];
+    const s = spawnFor(spawns, si++);
     m.players.push(createPlayer(h.id, s.x, s.z, h.kit));
     names.set(h.id, h.name);
   }
@@ -101,10 +116,9 @@ function startMatch(now: number): void {
   brains = [];
   const botCount = Math.max(0, SLOTS - participants.length);
   for (let i = 0; i < botCount; i++) {
-    const s = spawns[si++ % spawns.length];
+    const s = spawnFor(spawns, si++);
     const id = `bot${i + 1}`;
-    const botKits = ['hoa_linh', 'hac_anh', 'thiet_bich'];
-    const bot = createPlayer(id, s.x, s.z, botKits[i % botKits.length]);
+    const bot = createPlayer(id, s.x, s.z, 'tay_khong');
     bot.isBot = true;
     m.players.push(bot);
     names.set(id, `Bot ${i + 1}`);
@@ -154,7 +168,7 @@ function sendSnapshots(): void {
     if (!self) continue;
     // Only send entities inside the recipient's area of interest.
     const players = match.players.filter(
-      (p) => p.id === self.id || (p.stealthTicks <= 0 && inAoi(p.x, p.z, self)),
+      (p) => p.id === self.id || inAoi(p.x, p.z, self),
     );
     const effects = match.effects.filter((e) => inAoi(e.x, e.z, self));
     const loot = match.loot.filter((l) => inAoi(l.x, l.z, self));
@@ -224,7 +238,7 @@ function sanitizeName(name: string): string {
 function join(ws: WebSocket, name: string): void {
   if (humans.has(ws)) return;
   const cleanName = sanitizeName(name);
-  const h: Human = { ws, id: `p${++nextId}`, name: cleanName, kit: 'hoa_linh' };
+  const h: Human = { ws, id: `p${++nextId}`, name: cleanName, kit: DEFAULT_KIT };
   humans.set(ws, h);
 
   send(ws, {
@@ -285,10 +299,9 @@ wss.on('connection', (ws) => {
     if (!h) return;
 
     if (msg.t === 'pick') {
-      if (typeof msg.kit === 'string' && KITS[msg.kit]) {
-        h.kit = msg.kit;
-        sendLobbies();
-      }
+      // Everyone starts unarmed; weapons are picked up on the map.
+      h.kit = DEFAULT_KIT;
+      sendLobbies();
       return;
     }
 
@@ -310,6 +323,7 @@ wss.on('connection', (ws) => {
               x: msg.cx as number,
               z: msg.cz as number,
               cid: Number.isFinite(msg.cc) ? (msg.cc as number) : undefined,
+              targetId: typeof msg.ct === 'string' && msg.ct.length <= 32 ? msg.ct : undefined,
             }
           : undefined;
 

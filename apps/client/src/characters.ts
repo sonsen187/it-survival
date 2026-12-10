@@ -7,21 +7,34 @@ export interface CharAsset {
   clips: THREE.AnimationClip[];
 }
 
-/** CC0: KayKit Character Pack — Adventurers (kaylousberg.com). */
-const FILES: Record<string, string> = {
-  mage: '/models/mage.glb',
-  rogue: '/models/rogue.glb',
-  knight: '/models/knight.glb',
-};
+/**
+ * One rigged wuxia character and one animation-only GLB on the same skeleton.
+ * Every player uses the same skinned mesh; the 23 clips are shared by all
+ * mixers, so only the model has to be cloned per character.
+ */
+const MODEL_NAME = 'wuxia_male';
+const MODEL_URL = '/models/wuxia_male.glb';
+const ANIM_URL = '/models/wuxia_anims.glb';
 
 export const KIT_MODEL: Record<string, string> = {
-  hoa_linh: 'mage',
-  hac_anh: 'rogue',
-  thiet_bich: 'knight',
+  thai_hu_kiem_tong: MODEL_NAME,
+  ham_son_chuy_mon: MODEL_NAME,
+  xich_diem_long_bang: MODEL_NAME,
+  tay_khong: MODEL_NAME,
+};
+
+export type WeaponKind = 'sword' | 'hammer' | 'gauntlets';
+
+export const KIT_WEAPON: Record<string, WeaponKind> = {
+  thai_hu_kiem_tong: 'sword',
+  ham_son_chuy_mon: 'hammer',
+  xich_diem_long_bang: 'gauntlets',
 };
 
 export class CharacterLibrary {
-  private assets = new Map<string, CharAsset>();
+  private model: THREE.Group | null = null;
+  private clips: THREE.AnimationClip[] = [];
+  private clipsReady = false;
   private loading = false;
 
   loadAll(): void {
@@ -29,25 +42,35 @@ export class CharacterLibrary {
     this.loading = true;
 
     const loader = new GLTFLoader();
-    for (const [name, url] of Object.entries(FILES)) {
-      loader.load(
-        url,
-        (gltf) => {
-          this.assets.set(name, { scene: gltf.scene, clips: gltf.animations });
-        },
-        undefined,
-        (err) => console.warn('[char] load failed', name, err),
-      );
-    }
+    loader.load(
+      MODEL_URL,
+      (gltf) => {
+        this.model = gltf.scene;
+      },
+      undefined,
+      (err) => console.warn('[char] failed to load', MODEL_URL, err),
+    );
+    loader.load(
+      ANIM_URL,
+      (gltf) => {
+        if (gltf.animations.length === 0) {
+          console.warn('[char] no animation clips in', ANIM_URL);
+          return;
+        }
+        this.clips = gltf.animations;
+        this.clipsReady = true;
+      },
+      undefined,
+      (err) => console.warn('[char] failed to load', ANIM_URL, err),
+    );
   }
 
   has(name: string): boolean {
-    return this.assets.has(name);
+    return name === MODEL_NAME && this.model !== null && this.clipsReady;
   }
 
-  clone(name: string): { scene: THREE.Group; clips: THREE.AnimationClip[] } | null {
-    const a = this.assets.get(name);
-    if (!a) return null;
-    return { scene: cloneSkinned(a.scene) as THREE.Group, clips: a.clips };
+  clone(name: string): CharAsset | null {
+    if (!this.has(name) || !this.model) return null;
+    return { scene: cloneSkinned(this.model) as THREE.Group, clips: this.clips };
   }
 }

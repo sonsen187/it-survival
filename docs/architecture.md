@@ -124,10 +124,10 @@ Chi tiết:
 - Nhân vật: GLTFLoader + `SkeletonUtils.clone`; một SkinnedMesh/nhân vật (body + props đã merge, 1 primitive), scale theo xương `head`–`foot` ~1.55m; fallback cylinder khi asset lỗi.
 - Animation 2 layer: lower/upper split, strafe/backpedal, additive Hit flinch; cast/basic chỉ chiếm upper body; death full-body.
 - Render batching: map box InstancedMesh, loot instanced + glow Points, tracer LineSegments, bars/shadows InstancedMesh; frustum culling bật.
-- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, vòng telegraph, status ring (Burn/Mark/Sunder), tường bão, blob shadow, camera trauma; basic VFX riêng theo kit.
+- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, vòng telegraph, status ring (Bị Thương/Tê Liệt/Khiên/Giảm ST), tường bão, blob shadow, camera trauma; VFX riêng theo 15 skill (kiếm khí, phi kiếm, âm dương trận, lốc chùy, rồng lửa, hỏa xà, hỏa trận).
 - SFX: WebAudio tổng hợp (không asset), reverb IR sinh tại chỗ, compressor master, voice cap 32, dedupe; voice ưu tiên ≥2 giữ ~8 slot, âm thanh theo khoảng cách dùng level 0–1 với gain per-voice, ambient/storm là noise loop lọc tạo khi unlock, heartbeat khi máu dưới 25%.
-- Đòn thường: ring tầm khi giữ LMB/Space, lock `Tab`, auto-walk 4m, tracer/impact riêng theo kit từ hit event.
-- Nhân vật không xoay theo chuột: movement-facing, attack/cast-facing; tooltip kỹ năng/nội tại khi hover HUD.
+- Đòn thường: ring tầm khi giữ LMB/Space, lock `Tab`, auto-walk tới tầm, tracer/impact riêng theo skill từ hit event; cast có vòng cảnh báo windup + thanh cast.
+- Nhân vật không xoay theo chuột: movement-facing, attack/cast-facing; tooltip 15 skill khi hover HUD; phím 1-4 và nút tròn mobile.
 
 ## 9. Luồng dữ liệu một input
 
