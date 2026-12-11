@@ -1,6 +1,6 @@
 # IT Survival
 
-Battle royale **top-down 3D chạy trên trình duyệt**, phong cách Liên Quân: 12 slot, bot lấp phòng, 3 kit có 4 kỹ năng + nội tại, vòng bo thu nhỏ, loot/đổi kit, phòng tập local.
+Battle royale **top-down 3D chạy trên trình duyệt**, phong cách Liên Quân: 20 slot, bot lấp phòng, 3 kit có 4 kỹ năng chủ động, vòng bo thu nhỏ, loot/đổi kit, phòng tập local.
 
 - Client: **Vite + TypeScript + Three.js**
 - Server: **Node + `ws`**, mô phỏng authoritative
@@ -61,10 +61,10 @@ npm -w @is/server start           # tsx src/index.ts, PORT mặc định 8080
 | `W A S D` hoặc phím mũi tên | Di chuyển |
 | Chuột | Ngắm (chiếu xuống mặt đất) |
 | Giữ `LMB` hoặc `Space` | Đòn thường: hiện vòng tầm, tự target, tự đi vào tầm (hai phím độc lập) |
-| `Q` `E` `R` `F` | 4 kỹ năng của kit (giữ để xem tầm, thả để dùng) |
+| `1` `2` `3` `4` | 4 kỹ năng của kit (giữ để xem tầm, thả để dùng) |
 | `Tab` / `Shift+Tab` | Khóa mục tiêu kế tiếp / trước đó (chỉ ảnh hưởng đòn thường) |
 | `V` | Nhặt kit gần đó (trong 1.2m, không đang đổi kit) |
-| Hover slot / tên kit | Xem mô tả kỹ năng và nội tại |
+| Hover slot / tên kit | Xem mô tả kỹ năng |
 | `M` | Bật/tắt âm thanh |
 | `F3` | Ẩn/hiện debug HUD |
 | `T` / `H` / `G` | Trong phòng tập: reset cooldown / hồi máu / hồi dummy |
@@ -73,7 +73,7 @@ Chỉ hỗ trợ **desktop Chrome/Edge** với chuột; không hỗ trợ mobile
 
 ## Chế độ
 
-- **Online**: một phòng toàn cầu trên server; lobby 5 giây sau khi có người, chọn kit, trận bắt đầu. Người vào khi trận đang chạy sẽ xếp hàng chờ trận sau.
+- **Online**: một phòng toàn cầu trên server; lobby 5 giây sau khi có người, mọi người vào trận **tay không** rồi nhặt vũ khí trên map. Người vào khi trận đang chạy sẽ xếp hàng chờ trận sau.
 - **Practice** (`?practice`): mô phỏng chạy hoàn toàn trong browser, không kết nối server. 3 dummy, panel bên phải, không zone/loot/kết thúc trận.
 
 ## Công nghệ
@@ -122,11 +122,11 @@ Kiểm tra tự động: `npm test` + `npm run typecheck` + build; checklist tay
 
 ## Hiệu năng & asset
 
-- Bundle client: ~690 KB JS (≈186 KB gzip) + ~9.8 KB CSS (≈2.7 KB gzip).
-- Model nhân vật: ~2.3 MiB cho 3 file GLB (mỗi file ~0.75–0.87 MB, 13 clip, 1 mesh/1 primitive).
+- Bundle client: ~811 KB JS (≈220 KB gzip) + ~12.8 KB CSS (≈3.4 KB gzip).
+- Nhân vật: 2 file GLB — `wuxia_male.glb` (~1.2 MB) + `wuxia_anims.glb` (~1.5 MB), 23 clip dùng chung.
 - Tổng first load thực tế ~3.2 MB (chưa nén), vẫn nằm dưới mục tiêu ≤8 MB.
-- Mục tiêu 60fps trên GPU tích hợp; practice 4 nhân vật ~18–22 draw call, ~30k triangle (F3); 12 người ước tính ~40–50 draw call, ~90k triangle.
-- Server: 30 tick/s, 20 snapshot/s, 12 entity/trận, một phòng/process.
+- Mục tiêu 60fps trên GPU tích hợp; practice 4 nhân vật ~18–22 draw call, ~30k triangle (F3); 20 người ước tính ~40–50 draw call, ~90k triangle.
+- Server: 30 tick/s, 20 snapshot/s, 20 entity/trận, một phòng/process.
 
 ## Tài liệu
 

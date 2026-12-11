@@ -18,7 +18,7 @@ const FIRE_2 = '#D7261E';
 function whirlHits(): HitDef[] {
   const hits: HitDef[] = [];
   for (let i = 0; i < 6; i++) {
-    hits.push({ at: i * 0.5, shape: 'circle', radius: 3.2, damage: 0.5 });
+    hits.push({ at: i * 0.5, shape: 'circle', radius: 3.5, damage: 0.5 });
   }
   return hits;
 }
@@ -207,9 +207,9 @@ export const HAM_SON_CHUY_MON: KitDef = {
     id: 'hammer_basic',
     name: 'Khai Sơn Chùy',
     description:
-      'Ba nhịp quét chùy nhanh trong cung 90° dài 4m; nhịp 4 tụ lực, quét rộng và nặng hơn.',
+      'Ba nhịp quét chùy nhanh trong cung 90° dài 3,7m; nhịp 4 tụ lực, quét rộng và nặng hơn.',
     icon: 'hammer_basic',
-    range: 4,
+    range: 3.7,
     steps: [
       { cycle: 0.3, timeline: { windup: 0.07, active: 0.05, recovery: 0.18 } },
       { cycle: 0.3, timeline: { windup: 0.07, active: 0.05, recovery: 0.18 } },
@@ -217,10 +217,10 @@ export const HAM_SON_CHUY_MON: KitDef = {
       { cycle: 0.8, timeline: { windup: 0.36, active: 0.07, recovery: 0.37 } },
     ],
     hits: [
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.3 },
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.3 },
-      { at: 0, shape: 'cone', radius: 4, angle: 90, damage: 0.36 },
-      { at: 0, shape: 'cone', radius: 4.5, angle: 110, damage: 0.9 },
+      { at: 0, shape: 'cone', radius: 3.7, angle: 90, damage: 0.3 },
+      { at: 0, shape: 'cone', radius: 3.7, angle: 90, damage: 0.3 },
+      { at: 0, shape: 'cone', radius: 3.7, angle: 90, damage: 0.36 },
+      { at: 0, shape: 'cone', radius: 4.2, angle: 110, damage: 0.9 },
     ],
     comboReset: 1,
     anim: {
@@ -259,7 +259,7 @@ export const HAM_SON_CHUY_MON: KitDef = {
       ],
       move: { travel: { distance: 11, speed: 22 }, channel: true },
       tags: ['burst', 'cc', 'mobility'],
-      anim: { windup: 'Sword_Heavy_Combo', active: 'Sword_Heavy_Combo', arc: 3 },
+      anim: { windup: 'Sword_Block', active: 'Sword_Block', arc: 3 },
       fx: 'hammer_leap',
       sfx: 'hammer_leap',
       color: HAMMER,
@@ -268,7 +268,7 @@ export const HAM_SON_CHUY_MON: KitDef = {
       id: 'hammer_whirl',
       name: 'Cuồng Phong Loạn Vũ',
       description:
-        'Xoay chùy 3s quanh thân 3,2m: 6 nhịp 50% Công. Di chuyển 60% tốc độ, choáng thì ngắt.',
+        'Xoay chùy 3s quanh thân 3,5m: 6 nhịp 50% Công. Di chuyển 60% tốc độ, choáng thì ngắt.',
       icon: 'hammer_whirl',
       slot: 1,
       cast: 'self',
@@ -278,7 +278,7 @@ export const HAM_SON_CHUY_MON: KitDef = {
       hits: whirlHits(),
       move: { activeSpeed: 0.6, channel: true },
       tags: ['burst'],
-      anim: { windup: 'Sword_Regular_Combo', spin: 720 },
+      anim: { windup: 'Sword_Block', spin: 720 },
       fx: 'hammer_whirl',
       sfx: 'hammer_whirl',
       color: HAMMER,

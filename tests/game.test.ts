@@ -643,7 +643,7 @@ describe('Hám Sơn Chùy Môn', () => {
 
   it('hammer basic cone edge hits at 45° but misses past the arc', () => {
     const angle = (deg: number) => (deg * Math.PI) / 180;
-    const edge = 4.3;
+    const edge = 4.0;
     const m = arena([
       { kit: 'ham_son_chuy_mon' },
       { kit: 'thai_hu_kiem_tong', x: 0, z: 1.9 },
@@ -684,7 +684,7 @@ describe('Hám Sơn Chùy Môn', () => {
     const m = arena([
       { kit: 'ham_son_chuy_mon' },
       { kit: 'thai_hu_kiem_tong', x: 3.4 },
-      { kit: 'thai_hu_kiem_tong', z: 3.8 },
+      { kit: 'thai_hu_kiem_tong', z: 4.0 },
     ]);
     const [a, inside, outside] = m.players;
     assert.ok(tryCast(m, a, { slot: 1, x: 0, z: 0 }, MAP));

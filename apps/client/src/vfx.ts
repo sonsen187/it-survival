@@ -23,10 +23,12 @@ export function ringTexture(size = 128): THREE.CanvasTexture {
   const g = c.getContext('2d')!;
   const r = size / 2;
   const grd = g.createRadialGradient(r, r, 0, r, r, r);
+  // Thin, soft annular band: transparent core, gentle rise, modest peak, soft falloff.
   grd.addColorStop(0, 'rgba(255,255,255,0)');
-  grd.addColorStop(0.5, 'rgba(255,255,255,0.06)');
-  grd.addColorStop(0.78, 'rgba(255,255,255,0.95)');
-  grd.addColorStop(0.9, 'rgba(255,255,255,0.2)');
+  grd.addColorStop(0.7, 'rgba(255,255,255,0)');
+  grd.addColorStop(0.85, 'rgba(255,255,255,0.1)');
+  grd.addColorStop(0.91, 'rgba(255,255,255,0.55)');
+  grd.addColorStop(0.96, 'rgba(255,255,255,0.12)');
   grd.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = grd;
   g.fillRect(0, 0, size, size);

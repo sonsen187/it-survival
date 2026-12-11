@@ -83,6 +83,14 @@ interface PlayerVisual {
   bellRim: THREE.Mesh;
   phantoms: THREE.Group;
   whirl?: THREE.Group;
+  hammerRig?: {
+    holder: THREE.Group;
+    prop: THREE.Group;
+    side: 1 | -1;
+    restHolder: THREE.Euler;
+    restProp: THREE.Euler;
+    restPos: THREE.Vector3;
+  }[];
   shadowIndex: number;
   ring?: THREE.Mesh;
   statusRing: THREE.Mesh;
@@ -99,6 +107,11 @@ interface PlayerVisual {
   shieldWas: number;
   domeWas: boolean;
   evadeWas: boolean;
+  /** True after a hammer leap reaches its airborne active phase. */
+  leapAir: boolean;
+  /** Unit cast direction saved for the forward landing smash. */
+  leapDx: number;
+  leapDz: number;
   castPhase: string;
   lastCastAbility: string;
   castFxAbility: string;
@@ -146,6 +159,8 @@ interface EffectVisual {
   trail: number;
   impacted: boolean;
   late: boolean;
+  /** Optional inset for field rune discs. */
+  radiusScale?: number;
   mesh: THREE.Object3D | null;
   sprites: THREE.Sprite[] | null;
   wings: THREE.Mesh[] | null;
@@ -354,12 +369,12 @@ function makeBarTexture(kind: 'bg' | 'fill' | 'ticks'): THREE.CanvasTexture {
 
 const GEO = {
   sphere: shared(new THREE.SphereGeometry(0.35, 10, 8)),
-  ring: shared(new THREE.RingGeometry(0.9, 1, 56)),
   plane: shared(new THREE.PlaneGeometry(2, 2)),
+  range: shared(new THREE.RingGeometry(0.988, 1, 128)),
   bar: shared(new THREE.PlaneGeometry(1, 1)),
   disc: shared(new THREE.CircleGeometry(1, 40)),
   crescent: shared(new THREE.RingGeometry(0.55, 1, 28, 1, Math.PI / 2 - 0.95, 1.9)),
-  torus: shared(new THREE.TorusGeometry(1, 0.045, 6, 48)),
+  torus: shared(new THREE.TorusGeometry(1, 0.015, 6, 48)),
   blade: shared(createBladeGeometry()),
   guard: shared(new THREE.BoxGeometry(0.3, 0.05, 0.09)),
   grip: shared(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 8)),
@@ -568,6 +583,16 @@ export class World {
   private tmpScale = new THREE.Vector3();
   private tmpColor = new THREE.Color();
   private tmpGlow = new THREE.Color();
+  private qModel = new THREE.Quaternion();
+  private qBone = new THREE.Quaternion();
+  private qDesired = new THREE.Quaternion();
+  private qRest = new THREE.Quaternion();
+  private qIdentity = new THREE.Quaternion();
+  private dirScratch = new THREE.Vector3();
+  private frontWorld = new THREE.Vector3();
+  private frontLocal = new THREE.Vector3();
+  private frontForward = new THREE.Vector3();
+  private frontRight = new THREE.Vector3();
   private swingTipWorld = new THREE.Vector3();
   private swingTipLocal = new THREE.Vector3();
   private fx: Particles;
@@ -658,25 +683,27 @@ export class World {
     this.scene.add(this.aimLine);
 
     this.aimRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.25, 0.38, 24),
+      GEO.plane,
       new THREE.MeshBasicMaterial({
+        map: this.ringTex,
         color: 0x5aa9ff,
         transparent: true,
-        opacity: 0.5,
+        opacity: 0.42,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
     );
     this.aimRing.rotation.x = -Math.PI / 2;
     this.aimRing.position.y = 0.07;
+    this.aimRing.scale.setScalar(0.42);
     this.scene.add(this.aimRing);
 
     this.rangeRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.985, 1, 96),
+      GEO.range,
       new THREE.MeshBasicMaterial({
         color: 0xffc45a,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.34,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -687,24 +714,27 @@ export class World {
     this.scene.add(this.rangeRing);
 
     this.lockRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.6, 0.74, 40),
+      GEO.plane,
       new THREE.MeshBasicMaterial({
+        map: this.ringTex,
         color: 0xff5a36,
         transparent: true,
-        opacity: 0.8,
+        opacity: 0.42,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
     );
     this.lockRing.rotation.x = -Math.PI / 2;
     this.lockRing.position.y = 0.09;
+    this.lockRing.scale.setScalar(0.8);
     this.lockRing.visible = false;
     this.scene.add(this.lockRing);
 
-    this.pvRangeMat = this.previewMaterial(0x5aa9ff, 0.16);
-    this.pvRange = this.groundMesh(GEO.ring, this.pvRangeMat, 0.082);
-    this.pvRingMat = this.previewMaterial(0xffffff, 0.6);
-    this.pvRing = this.groundMesh(GEO.ring, this.pvRingMat, 0.09);
+    this.pvRangeMat = this.previewMaterial(0x5aa9ff, 0.32);
+    this.pvRange = this.groundMesh(GEO.range, this.pvRangeMat, 0.082);
+    this.pvRingMat = this.previewMaterial(0xffffff, 0.52);
+    this.pvRingMat.map = this.ringTex;
+    this.pvRing = this.groundMesh(GEO.plane, this.pvRingMat, 0.09);
     this.pvDiscMat = this.previewMaterial(0xffffff, 0.14);
     this.pvDisc = this.groundMesh(GEO.disc, this.pvDiscMat, 0.085);
     this.pvSectorMat = this.previewMaterial(0xffffff, 0.28);
@@ -1186,7 +1216,7 @@ export class World {
   private showPreviewCircle(x: number, z: number, radius: number): void {
     this.pvRing.visible = true;
     this.pvRing.position.set(x, 0.09, z);
-    this.pvRing.scale.setScalar(Math.max(0.05, radius));
+    this.pvRing.scale.setScalar(Math.max(0.05, radius) * 1.08);
     this.pvDisc.visible = true;
     this.pvDisc.position.set(x, 0.085, z);
     this.pvDisc.scale.setScalar(Math.max(0.05, radius));
@@ -1471,7 +1501,7 @@ export class World {
         break;
       case 'hammer_leap':
         this.dust.burst(x, 0.3, z, {
-          count: 8,
+          count: 6,
           color: 0x9c8a6a,
           speed: 2.6,
           life: 0.4,
@@ -1479,23 +1509,13 @@ export class World {
           gravity: 1.2,
           up: 0.3,
         });
-        this.handGlow(x, 1.3, z, color, 0xffe6a0);
         break;
       case 'hammer_whirl':
-        this.fx.pull(x, 0.9, z, 2.2, 14, 0xff7a3d, 0.4, 0.4, 4);
-        this.fx.burst(x, 0.9, z, {
-          count: 10,
-          color,
-          speed: 3.4,
-          life: 0.35,
-          size: 0.4,
-          gravity: 1,
-          up: 0.5,
-        });
+        this.dust.pull(x, 0.9, z, 2.4, 9, 0x9c8a6a, 0.8, 0.5, 4);
+        this.handGlow(x + dx * 0.5, 1.25, z + dz * 0.5, color, 0xffe6a0);
         break;
       case 'hammer_guard':
-        this.groundRings.spawn(x, z, 0.6, 1.6, color, 0.7, 0.3);
-        this.beams.spawn(x, z, 1.2, 1.4, color, 0.35, 0.3);
+        this.groundRings.spawn(x, z, 0.7, 1.7, color, 0.55, 0.35);
         break;
       case 'hammer_roar':
         this.fx.pull(x, 1.0, z, 2.6, 16, 0xf2b632, 0.4, 0.4, 5);
@@ -1594,32 +1614,21 @@ export class World {
         break;
       }
       case 'hammer_leap':
-        this.fx.burst(x, 2.2, z, {
-          count: 6,
-          color: 0xdff4ff,
-          speed: 2,
-          life: 0.25,
-          size: 0.32,
-          gravity: 0,
-        });
-        this.strips.add(x - 0.4, 3.6, z, x + 0.3, 2.6, z + 0.2, 0xbfe8ff, 1, 0.22);
-        this.strips.add(x + 0.3, 2.6, z + 0.2, x - 0.2, 1.6, z - 0.3, 0xbfe8ff, 0.9, 0.22);
         this.dust.burst(x, 0.3, z, {
           count: 8,
           color: 0x9c8a6a,
-          speed: 2.4,
-          life: 0.5,
+          speed: 3.2,
+          life: 0.45,
           size: 0.8,
-          gravity: 1,
-          up: 0.4,
+          gravity: 1.2,
+          up: 0.3,
         });
+        this.glows.spawn(x, 0.25, z, 0xffd27a, 1.5, 0.16, 0.5);
         break;
       case 'hammer_whirl':
         this.whirlFx(v, x, z);
         break;
       case 'hammer_guard':
-        this.waves.spawn(x, z, color, 0.5, 1.8, 0.35, 0.65);
-        this.glows.spawn(x, 1.0, z, 0xffe6a0, 2.2, 0.25, 0.6);
         break;
       case 'hammer_roar':
         this.waves.spawn(x, z, color, 0.6, 3.5, 0.45, 0.8);
@@ -2317,39 +2326,19 @@ export class World {
         this.shakeAt(x, z, heavy ? 0.18 : 0.08);
         break;
       case 'hammer_leap':
-        this.groundCracks.spawn(x, z, 1.8, 2.6, color, 0.8, 1.1);
-        this.waves.spawn(x, z, color, 0.6, 2.6, 0.4, 0.8);
-        this.dust.burst(x, 0.35, z, {
-          count: 12,
-          color: 0x9c8a6a,
-          speed: 4.5,
-          life: 0.6,
-          size: 1,
-          gravity: 1.4,
-          up: 0.6,
-        });
-        this.fx.burst(x, 0.5, z, {
-          count: 8,
-          color: 0xffd27a,
-          speed: 5.5,
-          life: 0.5,
-          size: 0.5,
-          gravity: 13,
-          up: 1.8,
-        });
-        this.shakeAt(x, z, 0.28);
+        // The landing burst effect owns the ground impact VFX; a hit does not
+        // need a second copy of it.
         break;
       case 'hammer_whirl':
         this.fx.burst(x, 0.9, z, {
-          count: 7,
+          count: 6,
           color: 0xffd27a,
-          speed: 4.5,
-          life: 0.28,
-          size: 0.34,
+          speed: 4,
+          life: 0.26,
+          size: 0.32,
           gravity: 6,
           up: 1,
         });
-        this.waves.spawn(x, z, color, 0.3, 1.2, 0.24, 0.5);
         this.shakeAt(x, z, 0.04);
         break;
       case 'hammer_guard':
@@ -2439,16 +2428,61 @@ export class World {
     }
   }
 
+  private leapLandingFx(x: number, z: number, dx: number, dz: number): void {
+    const len = Math.hypot(dx, dz);
+    const fx = len > 1e-4 ? dx / len : 0;
+    const fz = len > 1e-4 ? dz / len : 1;
+    const sx = -fz;
+    const sz = fx;
+    const cx = x + fx * 1.2;
+    const cz = z + fz * 1.2;
+    // Two hammer heads land side by side ahead of the player; the ground
+    // effect lives at those impact points instead of under the feet.
+    for (const side of [-1, 1]) {
+      const ix = cx + sx * 0.32 * side;
+      const iz = cz + sz * 0.32 * side;
+      this.groundCracks.spawn(ix, iz, 0.3, 1.4, 0xffcf6a, 0.8, 0.85);
+      this.dust.burst(ix, 0.3, iz, {
+        count: 5,
+        color: 0x9c8a6a,
+        speed: 3.6,
+        life: 0.6,
+        size: 0.9,
+        gravity: 1.4,
+        up: 0.55,
+      });
+      this.fx.burst(ix, 0.45, iz, {
+        count: 6,
+        color: 0xffd27a,
+        speed: 5.5,
+        life: 0.45,
+        size: 0.42,
+        gravity: 13,
+        up: 1.8,
+      });
+      this.glows.spawn(ix, 0.5, iz, 0xfff0c0, 1.8, 0.18, 0.7);
+    }
+    this.dust.burst(cx, 0.25, cz, {
+      count: 5,
+      color: 0x9c8a6a,
+      speed: 2.4,
+      life: 0.45,
+      size: 0.8,
+      gravity: 1.2,
+      up: 0.35,
+    });
+    this.shakeAt(x, z, 0.42);
+  }
+
   private whirlFx(v: PlayerVisual, x: number, z: number): void {
-    this.waves.spawn(x, z, 0xff7a3d, 0.6, 2.5, 0.3, 0.6);
-    this.fx.burst(x, 0.8, z, {
-      count: 16,
-      color: 0xff7a3d,
-      speed: 5,
-      life: 0.35,
-      size: 0.45,
-      gravity: 0,
-      up: 0.4,
+    this.dust.burst(x, 0.3, z, {
+      count: 5,
+      color: 0x9c8a6a,
+      speed: 2.6,
+      life: 0.4,
+      size: 0.7,
+      gravity: 1.2,
+      up: 0.3,
     });
     const group = this.ensureWhirl(v);
     group.visible = true;
@@ -2457,33 +2491,42 @@ export class World {
   private ensureWhirl(v: PlayerVisual): THREE.Group {
     if (v.whirl) return v.whirl;
     const group = new THREE.Group();
-    const inner = new THREE.Mesh(
-      GEO.torus,
-      new THREE.MeshBasicMaterial({
-        color: 0xff7a3d,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    inner.rotation.x = Math.PI / 2;
-    inner.scale.setScalar(1.5);
-    inner.position.y = 0.35;
-    const outer = new THREE.Mesh(
-      GEO.torus,
-      new THREE.MeshBasicMaterial({
-        color: 0xffd27a,
-        transparent: true,
-        opacity: 0.4,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    outer.rotation.x = Math.PI / 2;
-    outer.scale.setScalar(2.2);
-    outer.position.y = 0.65;
-    group.add(inner, outer);
+    const coneMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffcf8a) },
+        uTime: { value: 0 },
+        uAlpha: { value: 1 },
+      },
+      vertexShader: `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+      fragmentShader: `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uAlpha;
+varying vec2 vUv;
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  float a = atan(p.y, p.x);
+  float band = sin(a * 9.0 + r * 16.0 - uTime * 10.0);
+  float streak = smoothstep(0.62, 0.98, band);
+  float fade = smoothstep(0.08, 0.3, r) * (1.0 - smoothstep(0.72, 1.0, r));
+  gl_FragColor = vec4(uColor, (0.008 + streak * 0.07) * uAlpha * fade);
+}`,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const vortex = new THREE.Mesh(new THREE.CircleGeometry(2.2, 48), coneMat);
+    vortex.rotation.x = -Math.PI / 2;
+    vortex.position.y = 0.12;
+    group.add(vortex);
+    group.userData.vortexMat = coneMat;
     group.visible = false;
     v.group.add(group);
     v.whirl = group;
@@ -2592,7 +2635,7 @@ export class World {
       const mat = new THREE.MeshBasicMaterial({
         color: i === 1 ? 0xffd27a : 0xff6a1f,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.65,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -2668,11 +2711,12 @@ export class World {
     this.localId = id;
   }
 
-  private aura(color: number, alpha: number): THREE.ShaderMaterial {
+  private aura(color: number, alpha: number, fill = 0.08): THREE.ShaderMaterial {
     return new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(color) },
         uAlpha: { value: alpha },
+        uFill: { value: fill },
       },
       vertexShader: `
 varying vec3 vN;
@@ -2686,11 +2730,12 @@ void main() {
       fragmentShader: `
 uniform vec3 uColor;
 uniform float uAlpha;
+uniform float uFill;
 varying vec3 vN;
 varying vec3 vV;
 void main() {
   float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.2);
-  gl_FragColor = vec4(uColor, (0.08 + f * 0.9) * uAlpha);
+  gl_FragColor = vec4(uColor, (uFill + f * 0.9) * uAlpha);
 }`,
       transparent: true,
       depthWrite: false,
@@ -2712,14 +2757,15 @@ void main() {
     scale: number,
     y: number,
     rotX = 0,
-  ): void {
-    if (!bone) return;
+  ): THREE.Group | null {
+    if (!bone) return null;
     const holder = new THREE.Group();
     holder.position.y = y;
     holder.rotation.x = rotX;
     holder.scale.setScalar(scale);
     holder.add(prop);
     bone.add(holder);
+    return holder;
   }
 
   private addSwingTip(v: PlayerVisual, obj: THREE.Object3D): void {
@@ -2756,8 +2802,30 @@ void main() {
       const lh = buildHammerProp();
       rh.rotation.set(0, 0, 5.89);
       lh.rotation.set(0, 0, 0.39);
-      this.mountProp(right, rh, 1.0, 0.08, 0);
-      this.mountProp(left, lh, 1.0, 0.08, 0);
+      const rhHolder = this.mountProp(right, rh, 1.0, 0.08, 0);
+      const lhHolder = this.mountProp(left, lh, 1.0, 0.08, 0);
+      const rig: NonNullable<PlayerVisual['hammerRig']> = [];
+      if (rhHolder) {
+        rig.push({
+          holder: rhHolder,
+          prop: rh,
+          side: 1,
+          restHolder: rhHolder.rotation.clone(),
+          restProp: rh.rotation.clone(),
+          restPos: rhHolder.position.clone(),
+        });
+      }
+      if (lhHolder) {
+        rig.push({
+          holder: lhHolder,
+          prop: lh,
+          side: -1,
+          restHolder: lhHolder.rotation.clone(),
+          restProp: lh.rotation.clone(),
+          restPos: lhHolder.position.clone(),
+        });
+      }
+      v.hammerRig = rig;
       const rt = new THREE.Object3D();
       rt.position.y = 0.98;
       rh.add(rt);
@@ -2798,25 +2866,45 @@ void main() {
     shield.position.y = 0.9;
     shield.visible = false;
 
-    const bell = new THREE.Mesh(
-      new THREE.SphereGeometry(1.9, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2),
-      this.aura(0xffd27a, 0.7),
-    );
-    bell.position.y = 0.1;
+    const bellProfile = [
+      new THREE.Vector2(0.12, 2.5),
+      new THREE.Vector2(0.3, 2.44),
+      new THREE.Vector2(0.43, 2.22),
+      new THREE.Vector2(0.57, 1.85),
+      new THREE.Vector2(0.73, 1.4),
+      new THREE.Vector2(0.95, 0.9),
+      new THREE.Vector2(1.18, 0.46),
+      new THREE.Vector2(1.38, 0.24),
+      new THREE.Vector2(1.52, 0.16),
+    ];
+    const bell = new THREE.Mesh(new THREE.LatheGeometry(bellProfile, 20), this.aura(0xffd27a, 0.8, 0.18));
+    bell.position.y = 0.05;
     bell.visible = false;
+    const bellGold = new THREE.MeshBasicMaterial({
+      color: 0xffd27a,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const bellTop = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), bellGold);
+    bellTop.position.y = 2.55;
+    const bellHandle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 6, 16), bellGold);
+    bellHandle.rotation.x = Math.PI / 2;
+    bellHandle.position.y = 2.7;
+    const bellClapper = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), bellGold);
+    bellClapper.position.y = 0.6;
+    bell.add(bellTop, bellHandle, bellClapper);
 
+    const bellRimMat = bellGold.clone();
+    bellRimMat.opacity = 0.5;
     const bellRim = new THREE.Mesh(
-      new THREE.TorusGeometry(1.9, 0.05, 6, 48),
-      new THREE.MeshBasicMaterial({
-        color: 0xffd27a,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
+      new THREE.TorusGeometry(1.55, 0.015, 6, 60),
+      bellRimMat,
     );
     bellRim.rotation.x = Math.PI / 2;
-    bellRim.position.y = 0.12;
+    bellRim.position.y = 0.2;
     bellRim.visible = false;
 
     const phantoms = new THREE.Group();
@@ -2832,6 +2920,7 @@ void main() {
     phantoms.visible = false;
 
     const tRingMat = this.previewMaterial(0xffffff, 0.3);
+    tRingMat.map = this.ringTex;
     const tSectorMat = this.previewMaterial(0xffffff, 0.22);
     const tLineMat = this.previewMaterial(0xffffff, 0.22);
 
@@ -2879,6 +2968,9 @@ void main() {
       shieldWas: 0,
       domeWas: false,
       evadeWas: false,
+      leapAir: false,
+      leapDx: 0,
+      leapDz: 1,
       castPhase: '',
       lastCastAbility: '',
       castFxAbility: '',
@@ -2902,17 +2994,18 @@ void main() {
       knockAt: 0,
       drunkAura,
       statusRing: new THREE.Mesh(
-        new THREE.RingGeometry(1.2, 1.42, 48),
+        GEO.plane,
         new THREE.MeshBasicMaterial({
+          map: this.ringTex,
           color: 0xffffff,
           transparent: true,
-          opacity: 0.4,
+          opacity: 0.32,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
         }),
       ),
-      tRing: new THREE.Mesh(GEO.ring, tRingMat),
+      tRing: new THREE.Mesh(GEO.plane, tRingMat),
       tRingMat,
       tSector: new THREE.Mesh(this.sector(90), tSectorMat),
       tSectorMat,
@@ -2934,22 +3027,25 @@ void main() {
 
     visual.statusRing.rotation.x = -Math.PI / 2;
     visual.statusRing.position.y = 0.065;
+    visual.statusRing.scale.setScalar(1.55);
     visual.statusRing.visible = false;
     group.add(visual.statusRing);
 
     if (id === this.localId) {
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.62, 0.8, 40),
+        GEO.plane,
         new THREE.MeshBasicMaterial({
+          map: this.ringTex,
           color: KIT_ACCENT[kit] ?? 0x5aa9ff,
           transparent: true,
-          opacity: 0.5,
+          opacity: 0.4,
           side: THREE.DoubleSide,
           depthWrite: false,
         }),
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.05;
+      ring.scale.setScalar(0.88);
       group.add(ring);
       visual.ring = ring;
     }
@@ -3555,7 +3651,7 @@ void main() {
     const activeDebug = this.hitboxDebug && cast.phase === 'active';
     const show = enemy && cast.phase === 'windup';
     const color = activeDebug ? 0xff3bff : def ? this.colorOf(cast.ability) : 0xffffff;
-    const alpha = activeDebug ? 0.3 : 0.24 + Math.sin(now * 0.012) * 0.06;
+    const alpha = activeDebug ? 0.34 : 0.5 + Math.sin(now * 0.012) * 0.12;
 
     v.tRing.visible = false;
     v.tSector.visible = false;
@@ -3612,7 +3708,7 @@ void main() {
     }
     v.tRing.visible = true;
     v.tRing.position.set(directional ? pose.x : cast.x, 0.06, directional ? pose.z : cast.z);
-    v.tRing.scale.setScalar(Math.max(0.4, hit.radius ?? 0.9));
+    v.tRing.scale.setScalar(Math.max(0.4, hit.radius ?? 0.9) * 1.08);
   }
 
   private updateCast(v: PlayerVisual, id: string, pose: Pose, now: number): void {
@@ -3668,33 +3764,21 @@ void main() {
     const bellOn = alive && pose.dr && kit === 'ham_son_chuy_mon';
     v.bell.visible = bellOn;
     v.bellRim.visible = bellOn;
-    if (bellOn) {
-      (v.bell.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
-        0.7 + Math.sin(performance.now() * 0.004) * 0.1;
-      v.sustainT -= dt;
-      if (v.sustainT <= 0) {
-        v.sustainT = 0.13;
-        this.fx.burst(pose.x + (Math.random() - 0.5) * 2.4, 0.2, pose.z + (Math.random() - 0.5) * 2.4, {
-          count: 1,
-          color: 0xffd27a,
-          speed: 0.4,
-          life: 0.6,
-          size: 0.32,
-          gravity: -1.4,
-        });
-      }
-    }
     if (!v.domeWas && bellOn) {
-      this.waves.spawn(pose.x, pose.z, 0xffd27a, 0.8, 2.2, 0.35, 0.7);
-      this.dust.burst(pose.x, 0.4, pose.z, {
-        count: 8,
-        color: 0x9c8a6a,
-        speed: 2.4,
-        life: 0.5,
-        size: 0.8,
-        gravity: 1.2,
-        up: 0.3,
-      });
+      v.bell.scale.setScalar(0.35);
+      v.bellRim.scale.setScalar(0.35);
+      this.waves.spawn(pose.x, pose.z, 0xffd27a, 0.7, 2.1, 0.35, 0.65);
+    }
+    if (bellOn) {
+      const s = Math.min(1, v.bell.scale.x + dt * 4.5);
+      v.bell.scale.setScalar(s);
+      v.bellRim.scale.setScalar(s);
+      v.bell.rotation.y += dt * 0.35;
+      (v.bell.material as THREE.ShaderMaterial).uniforms.uAlpha.value =
+        0.65 + Math.sin(performance.now() * 0.004) * 0.1;
+    } else {
+      v.bell.scale.setScalar(1);
+      v.bellRim.scale.setScalar(1);
     }
     v.domeWas = bellOn;
 
@@ -3731,42 +3815,24 @@ void main() {
       const group = this.ensureWhirl(v);
       group.visible = whirlOn;
       if (whirlOn) {
-        group.rotation.y += dt * 9;
-        v.sustainT -= dt;
-        if (v.sustainT <= 0) {
-          v.sustainT = 0.045;
-          this.dust.pull(pose.x, 0.4, pose.z, 2.6, 4, 0x9c8a6a, 0.8, 0.4, 5);
-          this.fx.burst(pose.x, 0.9, pose.z, {
-            count: 2,
-            color: 0xff7a3d,
-            speed: 2.8,
-            life: 0.3,
-            size: 0.32,
-            gravity: 0,
-            up: 0.3,
-          });
-          const spin = performance.now() * 0.009;
-          for (let n = 0; n < 2; n++) {
-            const base = spin + n * Math.PI;
-            this.strips.add(
-              pose.x + Math.cos(base) * 1.1,
-              0.35 + n * 0.5,
-              pose.z + Math.sin(base) * 1.1,
-              pose.x + Math.cos(base + 0.8) * 2.5,
-              0.85 + n * 0.5,
-              pose.z + Math.sin(base + 0.8) * 2.5,
-              n === 0 ? 0xff7a3d : 0xffd27a,
-              0.85,
-              0.12,
-            );
-          }
-        }
+        group.rotation.y += dt * 6;
+        const mat = group.userData.vortexMat as THREE.ShaderMaterial | undefined;
+        if (mat) mat.uniforms.uTime.value = performance.now() / 1000;
       }
     }
   }
 
   private paint(id: string, v: PlayerVisual, pose: Pose, dt: number): void {
     const now = performance.now();
+    const cast = pose.cast;
+    if (cast?.ability === 'hammer_leap' && cast.phase === 'active') {
+      v.leapAir = true;
+      v.leapDx = cast.dx;
+      v.leapDz = cast.dz;
+    } else if (v.leapAir) {
+      v.leapAir = false;
+      if (pose.alive) this.leapLandingFx(pose.x, pose.z, v.leapDx, v.leapDz);
+    }
     let kx = 0;
     let kz = 0;
     if (v.knockAt > 0) {
@@ -3814,7 +3880,7 @@ void main() {
       if (color !== 0) {
         const mat = v.statusRing.material as THREE.MeshBasicMaterial;
         if (mat.color.getHex() !== color) mat.color.setHex(color);
-        mat.opacity = 0.38 + Math.sin(now * 0.0045 + pose.x + pose.z) * 0.16;
+        mat.opacity = 0.28 + Math.sin(now * 0.0045 + pose.x + pose.z) * 0.1;
       }
       if (label !== v.statusLabel) {
         v.statusLabel = label;
@@ -3901,7 +3967,90 @@ void main() {
     }
 
     if (v.anim) this.animate(v, pose, dt);
+    this.poseHammerRig(v, pose, dt);
     this.swingTrail(v);
+  }
+
+  private poseHammerRig(v: PlayerVisual, pose: Pose, dt: number): void {
+    const rig = v.hammerRig;
+    const model = v.model;
+    if (!rig || !model) return;
+    const cast = pose.cast;
+    const phase = cast?.phase;
+    const leap =
+      pose.alive &&
+      cast?.ability === 'hammer_leap' &&
+      (phase === 'windup' || phase === 'active' || phase === 'recovery');
+    const whirl =
+      pose.alive &&
+      cast?.ability === 'hammer_whirl' &&
+      (phase === 'windup' || phase === 'active');
+    const leapDef = leap ? abilityById('hammer_leap') : null;
+    const leapProgress =
+      leap && leapDef && cast
+        ? phase === 'active'
+          ? Math.min(1, Math.max(0, 1 - cast.ticks / Math.max(1, phaseTicks(leapDef, 'active'))))
+          : phase === 'recovery'
+            ? 1
+            : 0
+        : 0;
+    const special = leap || whirl;
+    if (special) {
+      model.getWorldQuaternion(this.qModel);
+      this.frontForward.set(0, 0, 1).applyQuaternion(this.qModel);
+      this.frontRight.set(1, 0, 0).applyQuaternion(this.qModel);
+    }
+    const baseY = v.anim?.baseY ?? 0;
+    const lift = model.position.y - baseY;
+    const k = 1 - Math.exp(-(special ? 70 : 22) * Math.max(0.001, dt));
+    for (const r of rig) {
+      const bone = r.holder.parent;
+      if (special && bone) {
+        // Both mauls are carried at a grip point in front of the chest:
+        // side by side while airborne, driven down/forward together for the
+        // smash, and held ahead of the body during the spin.
+        let dx: number;
+        let dy: number;
+        let dz: number;
+        let height: number;
+        let ahead: number;
+        let lateral: number;
+        if (whirl) {
+          dx = r.side * 0.06;
+          dy = 0.05;
+          dz = 1;
+          height = 1.25;
+          ahead = 0.32;
+          lateral = r.side * 0.28;
+        } else {
+          const swing = Math.min(1, Math.max(0, (leapProgress - 0.6) / 0.28));
+          dx = r.side * (0.07 + 0.07 * swing);
+          dy = 0.28 - 0.94 * swing;
+          dz = 0.98 - 0.25 * swing;
+          height = 1.5 - 0.4 * swing;
+          ahead = 0.3 + 0.05 * swing;
+          lateral = r.side * 0.18;
+        }
+        this.dirScratch.set(dx, dy, dz).normalize().applyQuaternion(this.qModel);
+        this.qDesired.setFromUnitVectors(UP_AXIS, this.dirScratch);
+        bone.getWorldQuaternion(this.qBone);
+        this.qDesired.premultiply(this.qBone.invert());
+        r.holder.quaternion.slerp(this.qDesired, k);
+        r.prop.quaternion.slerp(this.qIdentity, k);
+        this.frontWorld.copy(v.group.position);
+        this.frontWorld.y += lift + height;
+        this.frontWorld.addScaledVector(this.frontForward, ahead);
+        this.frontWorld.addScaledVector(this.frontRight, lateral);
+        bone.worldToLocal(this.frontLocal.copy(this.frontWorld));
+        r.holder.position.lerp(this.frontLocal, k);
+        continue;
+      }
+      this.qRest.setFromEuler(r.restHolder);
+      r.holder.quaternion.slerp(this.qRest, k);
+      this.qRest.setFromEuler(r.restProp);
+      r.prop.quaternion.slerp(this.qRest, k);
+      r.holder.position.lerp(r.restPos, k);
+    }
   }
 
   /**
@@ -4173,31 +4322,32 @@ void main() {
       this.groundCracks.spawn(pose.x, pose.z, pose.radius * 0.9, pose.radius, 0xff3b1f, 0.7, 0.6);
       return;
     }
-    if (hit?.shape === 'circle') {
+    if (hit?.shape === 'circle' && pose.ability !== 'hammer_leap' && pose.ability !== 'hammer_whirl') {
       this.groundRings.spawn(pose.x, pose.z, pose.radius * 0.65, pose.radius, v.color, 0.5, 0.35);
     }
   }
 
   private buildField(v: EffectVisual, pose: EffectPose): void {
-    const rune = this.effectMaterial(v.color, 0.5);
+    const rune = this.effectMaterial(v.color, 0.38);
     rune.map = this.runeTex;
     const disc = new THREE.Mesh(GEO.disc, rune);
     disc.rotation.x = -Math.PI / 2;
     disc.position.y = 0.085;
-    disc.scale.setScalar(pose.radius);
+    disc.scale.setScalar(pose.radius * 0.82);
     v.root.add(disc);
     v.mesh = disc;
+    v.radiusScale = 0.82;
 
     const swirl = new THREE.Mesh(GEO.disc, this.effectMaterial(0xffd27a, 0.3));
-    swirl.material.map = this.ringTex;
+    swirl.material.map = this.softTex;
     swirl.rotation.x = -Math.PI / 2;
     swirl.position.y = 0.09;
     swirl.scale.setScalar(pose.radius * 0.9);
     v.root.add(swirl);
 
-    const edge = new THREE.Mesh(GEO.torus, this.effectMaterial(v.color, 0.7));
+    const edge = new THREE.Mesh(GEO.torus, this.effectMaterial(v.color, 0.3));
     edge.rotation.x = Math.PI / 2;
-    edge.position.y = 0.14;
+    edge.position.y = 0.12;
     edge.scale.setScalar(pose.radius);
     v.root.add(edge);
 
@@ -4226,7 +4376,7 @@ void main() {
     if (v.mesh) {
       v.mesh.rotation.z += dt * 0.8;
       const pulse = 1 + Math.sin(nowSec * 5) * 0.03;
-      v.mesh.scale.setScalar(v.radius * pulse);
+      v.mesh.scale.setScalar(v.radius * pulse * (v.radiusScale ?? 1));
     }
     v.trail -= dt;
     if (v.trail <= 0) {
@@ -4374,30 +4524,6 @@ void main() {
         this.shakeAt(x, z, 0.14);
         break;
       }
-      case 'hammer_leap':
-        this.groundCracks.spawn(x, z, 2.2, 3, 0xf2b632, 0.75, 1.2);
-        this.waves.spawn(x, z, 0xf2b632, 0.8, 3.4, 0.5, 0.85);
-        this.waves.spawn(x, z, 0xffffff, 0.4, 1.6, 0.3, 0.6);
-        this.dust.burst(x, 0.4, z, {
-          count: 14,
-          color: 0x9c8a6a,
-          speed: 5,
-          life: 0.7,
-          size: 1,
-          gravity: 1.4,
-          up: 0.6,
-        });
-        this.fx.burst(x, 0.4, z, {
-          count: 10,
-          color: 0xffd27a,
-          speed: 6,
-          life: 0.5,
-          size: 0.5,
-          gravity: 12,
-          up: 1.6,
-        });
-        this.shakeAt(x, z, 0.32);
-        break;
       case 'hammer_roar':
         for (let i = 0; i < 3; i++) {
           this.later(i * 0.1, () => {

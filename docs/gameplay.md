@@ -51,7 +51,7 @@ Mọi đòn (kể cả đánh thường) chạy theo timeline 3 pha:
 
 | Pha | Hành vi |
 |---|---|
-| `windup` | Khóa di chuyển và hành động. **Bị choáng thì hủy cast**, không mất hồi chiêu. Có vòng cảnh báo dưới đất. |
+| `windup` | Khóa di chuyển và hành động. **Bị choáng thì hủy cast**, không mất hồi chiêu. Có vòng cảnh báo mảnh, mờ dưới đất. |
 | `active` | Gây sát thương theo các mốc `at` trong timeline. Mặc định khóa di chuyển; kỹ năng có `activeSpeed`/`travel` thì di chuyển được. |
 | `recovery` | Di chuyển sẽ hủy phần còn lại (trừ kỹ năng `keepRecovery`). |
 
@@ -94,7 +94,7 @@ Ramp theo khoảng cách: `giá trị = base + (đích − base) × min(d / rang
 |---|---|---|---|---|
 | Tay không | 2,5m | 0,24s | 0,70s (tụ lực 0,30s) | 13 / 13 / 16 / 48 |
 | Kiếm | 11m | 0,26s | 0,72s (tụ lực 0,32s) | 24 / 24 / 27 / 85 |
-| Song chùy | 4m | 0,30s | 0,80s (tụ lực 0,36s) | 30 / 30 / 36 / 90 |
+| Song chùy | 3,7m | 0,30s | 0,80s (tụ lực 0,36s) | 30 / 30 / 36 / 90 |
 | Hỏa chưởng | 5m | 0,26s | 0,70s (tụ lực 0,30s) | 26 / 26 / 32 / 78 |
 
 Tay không: chỉ có combo, không có skill; HP 1000, ATK 100, tốc 5,2.
@@ -123,11 +123,13 @@ Màu vàng `#F2B632` / đỏ đất `#B5482A`. **HP 1300 · ATK 100 · tốc 5**
 
 | | Tên | Hình | Tầm | Hồi | Sát thương | Timeline (W/A/R) | Ghi chú |
 |---|---|---|---|---|---|---|---|
-| LMB | Khai Sơn Chùy | cone 90° r4 | 4m | 0,30s ×3 / 0,80s | 30/30/36/90% | 0,07/0,05/0,18 ×3; 0,36/0,07/0,37 | 3 nhịp nhanh; nhịp cuối tụ lực, quét 110° r4,5; ngừng 1s về nhịp 1 |
-| 1 | Lôi Đình Giáng Thế | circle r2 | 11m | 9s | 170% | 0,2/0,5/0,35 | Nhảy parabol 11m; định thân mục tiêu chính 1s |
-| 2 | Cuồng Phong Loạn Vũ | circle r3,2 quanh thân | — | 12s | 6×50% | 0,2/3/0,4 | Mỗi 0,5s; di chuyển 60% tốc; choáng thì ngắt |
+| LMB | Khai Sơn Chùy | cone 90° r3,7 | 3,7m | 0,30s ×3 / 0,80s | 30/30/36/90% | 0,07/0,05/0,18 ×3; 0,36/0,07/0,37 | 3 nhịp nhanh; nhịp cuối tụ lực, quét 110° r4,2; ngừng 1s về nhịp 1 |
+| 1 | Lôi Đình Giáng Thế | circle r2 | 11m | 9s | 170% | 0,2/0,5/0,35 | Nhảy parabol 11m; giơ 2 chùy trước mặt khi bay, nện xuống-trước khi tiếp đất; định thân mục tiêu chính 1s |
+| 2 | Cuồng Phong Loạn Vũ | circle r3,5 quanh thân | — | 12s | 6×50% | 0,2/3/0,4 | Hai chùy chĩa thẳng trước mặt khi xoay 720°/s; mỗi 0,5s; di chuyển 60% tốc; choáng thì ngắt |
 | 3 | Bất Hoại Kim Thân | self | — | 20s | — | 0,3/6/0,1 | Giảm 35% sát thương nhận 6s + hồi ngay 10% HP; không khóa hành động |
 | 4 | Chấn Thiên Hống | circle r5 quanh thân | — | 25s | 150% | 0,5/0,3/0,4 | Bị Thương 4s |
+
+- **Vòng hiển thị**: tầm đánh, tầm kỹ năng, ngắm/khóa, trạng thái dưới chân và vành sân lửa dùng nét mảnh, mờ, alpha thấp; vòng bo vẫn giữ nguyên.
 
 ### 5.3 Xích Diễm Long Bang — hỏa chưởng, linh hoạt
 

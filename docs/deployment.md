@@ -8,7 +8,7 @@
 | Game server | `npm -w @is/server start` (ws, mặc định 8080) |
 | Reverse proxy | TLS + static + `wss` (khuyến nghị) |
 
-Server là **một process, một phòng**, tối đa 12 entity. Restart = mất trận đang chạy; không có persistence.
+Server là **một process, một phòng**, tối đa 20 entity. Restart = mất trận đang chạy; không có persistence.
 
 ## 2. Build & chạy
 
@@ -124,14 +124,14 @@ Không có secret/API key trong repo hay client.
 - `apps/client/dist` chứa `index.html`, asset hash, và `models/*.glb`.
 - Có thể serve bằng Nginx/Caddy/Cloudflare Pages **cho phần static**, nhưng online vẫn cần WebSocket server.
 - Bật nén/gzip/brotli cho JS/CSS; GLB đã nén sẵn, không cần gzip lại.
-- Model ~10.8 MB; cache dài hạn để tránh tải lại.
+- Model + animation ~2,7 MB (`wuxia_male.glb` + `wuxia_anims.glb`); cache dài hạn để tránh tải lại.
 
 ## 7. Vận hành
 
 - Log server: `[join]`, `[leave]`, `[match] start/end`, lỗi rate limit (đóng 1008).
 - Health check: mở TCP tới `PORT` hoặc thử WebSocket; server không có HTTP health endpoint.
 - Restart làm rớt toàn bộ kết nối; client không auto-reconnect — người chơi phải reload.
-- 12 người/phòng; bot chạy cùng process; CPU chủ yếu ở tick 30Hz + bot.
+- 20 người/phòng; bot chạy cùng process; CPU chủ yếu ở tick 30Hz + bot.
 - Một process không scale ngang; muốn nhiều phòng cần room manager/sharding (chưa có).
 
 ## 8. Checklist trước khi public

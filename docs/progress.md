@@ -1,6 +1,6 @@
 # Tiến trình phát triển — IT Survival
 
-> **Snapshot:** 2026-12-10, sau khi hoàn thành Đợt 2 (nhân vật + animation + nhặt vũ khí).
+> **Snapshot:** 2026-12-11, sau Đợt 2 và lần thiết kế lại bộ chùy (VFX/animation, tầm đánh).
 > **Baseline git:** `b1f271d` (commit gần nhất trên `origin/main` trước đợt làm việc này).
 > Tài liệu này là nguồn tiến trình chính; các mục animation/model cũ trong
 > [`docs/skills-report.md`](skills-report.md) chỉ còn giá trị lịch sử.
@@ -13,13 +13,15 @@
 |---|---|---|
 | **Đợt 1** | Cảm giác đánh, combo, camera, tầm skill, sửa aim/input, HUD | **Xong** |
 | **Đợt 2** | Nhân vật nam, tay không + kiếm, animation set, di chuyển, nhặt vũ khí | **Xong phần lõi, chờ playtest** |
+| **Đợt 2.5** | Thiết kế lại bộ chùy: tầm đánh, nhảy nện, lốc xoáy, chuông, giảm nét thừa | **Xong, chờ playtest** |
 | **Đợt 3** | Nhân vật nữ, animation chùy/hỏa, bot nhặt đồ/combo/skill, mô phỏng cân bằng | **Chưa làm** |
 
 Đã kiểm chứng sau lần sửa cuối:
 
 - `npm run typecheck` — pass **4/4 workspace** (sim, protocol, server, client).
-- `npm test` — **39/39 pass**, 11 suite.
-- Browser smoke: lobby, practice tay không/kiếm, chạy, đấm/đá, chém, HUD đổi bộ; không có lỗi tải asset (chỉ favicon 404 có sẵn).
+- `npm test` — **43/43 pass**, 11 suite.
+- Browser smoke: lobby, practice tay không/kiếm/chùy, chạy, đấm/đá, chém, HUD đổi bộ; không có lỗi tải asset (chỉ favicon 404 có sẵn).
+- Browser smoke bộ chùy (2026-12-11): Lôi Đình trúng và trượt đều có hai điểm nện trước mặt; Cuồng Phong 3,5m hiển thị hai chùy trước ngực + đĩa gió ngang sát đất; Kim Thân hiện chuông có quai/núm; vòng tầm/underfoot/field đã mảnh, mờ; HUD không lỗi.
 
 ---
 
@@ -118,7 +120,7 @@ Một skeleton Unreal 65 xương dùng chung; xương chính: `root`, `pelvis`, 
 |---|---|---|
 | **Tay không** | `Punch_Jab` → `Punch_Cross` → `Kick_Side` → `Kick_Spin` | — |
 | **Kiếm** | `Sword_Regular_A/B/C/Combo` | Phi Kiếm: `Spell_Simple_Shoot`; Lưỡng Nghi: `Sword_Regular_A` + `Sword_Heavy_Combo`; Hộ Thể: `Sword_Block`; Quán Hồng: `Sword_Dash` |
-| **Chùy** (tạm) | `Sword_Heavy_Combo`, `Sword_Regular_A/B`, `Sword_Heavy_Combo` | Lôi Đình: `Sword_Heavy_Combo`; Cuồng Phong: `Sword_Regular_Combo`; Kim Thân: `Sword_Block`; Chấn Thiên: `Sword_Heavy_Combo` |
+| **Chùy** (tạm) | `Sword_Heavy_Combo`, `Sword_Regular_A/B`, `Sword_Heavy_Combo` | Lôi Đình: `Sword_Block`; Cuồng Phong: `Sword_Block`; Kim Thân: `Sword_Block`; Chấn Thiên: `Sword_Heavy_Combo` |
 | **Hỏa** (tạm) | `Punch_Jab`, `Punch_Cross`, `Sword_Regular_A`, `Sword_Heavy_Combo` | Ngũ Long: `Spell_Simple_Shoot`; Hỏa Xà: `Spell_Simple_Shoot`; Túy Ảnh: `Consume`; Hỏa Trận: `Sword_Heavy_Combo` |
 
 Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ đích cho tới Đợt 3.
@@ -161,6 +163,15 @@ Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ 
 | 8 hướng có blend | Xoay người + loop tiến/lùi, lean | Skeleton pack không có strafe; sim đã quay mặt theo hướng chạy |
 | Camera gần 25% | 25,5/17 đúng spec | Giữ để skill 14 m vẫn nằm trong màn hình |
 
+### 2.8 Thiết kế lại bộ chùy (2026-12-11)
+
+- Đánh thường: tầm **3,7m** (nhịp 4 quét 110°, **4,2m**); combo 4 nhịp giữ nguyên.
+- Lôi Đình: clip `Sword_Block`; hai chùy neo trước ngực, hai đầu chùy sát nhau trước mặt khi bay; nửa cuối active nện xuống-trước, tụ lại ±0,3m ngang và cách nhân vật ~1,1m, giữ tư thế đến hết recovery; va đập đôi cách **nhân vật 1,2m về trước** (±0,32m ngang) với vết nứt/bụi/tia, bỏ sóng tròn dưới chân; rung **0,42**; hiệu ứng chạy cả khi trượt.
+- Cuồng Phong: bán kính **3,5m**; clip `Sword_Block`; hai chùy neo trước ngực, chĩa thẳng trước mặt (gắn hướng theo thân), xoay **720°/s**; bỏ torus vành đất, lốc shader ngang sát đất (bán kính 2,2m, 9 dải), trong hơn; bỏ vòng windup/hit.
+- Toàn bộ kit: vòng tầm/ngắm/khóa/trạng thái và vành hiệu ứng chuyển sang mảnh, mờ, alpha thấp (`RingGeometry` ≈1,2% hoặc texture mềm); vành sân lửa dùng torus tube 0,015; giữ nguyên vòng bo.
+- Kim Thân: chuông dựng bằng `LatheGeometry` (thân loe, quai, núm, quả lắc), scale-in; vành chuông mảnh 0,015; bỏ hạt vàng phát mỗi frame.
+- Vẫn **chưa có animation set chùy riêng**: clip wuxia là placeholder; khác biệt đến từ rig xoay/nâng chùy và VFX.
+
 ---
 
 ## 3. Chưa làm / việc tiếp theo
@@ -188,12 +199,11 @@ Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ 
 
 ### P2 — tài liệu / dọn dẹp
 
-12. Cập nhật lại các mục animation/model cũ trong `docs/skills-report.md` (đang được đánh dấu lịch sử).
-13. Bổ sung test tự động cho:
+12. Bổ sung test tự động cho:
     - độ trễ `?lag=150` / prediction;
     - pickup đổi qua đổi lại nhiều lần;
     - bot nhặt vũ khí (khi làm Đợt 3).
-14. Cân nhắc commit asset nguồn pack (rất nặng) hoặc ghi rõ link tải trong `docs/credits.md`.
+13. Cân nhắc commit asset nguồn pack (rất nặng) hoặc ghi rõ link tải trong `docs/credits.md`.
 
 ---
 
@@ -202,7 +212,7 @@ Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ 
 | Kiểm tra | Kết quả |
 |---|---|
 | `npm run typecheck` | Pass 4/4 workspace |
-| `npm test` | 39/39 pass, 11 suite, ~0,2–2 s |
+| `npm test` | 43/43 pass, 11 suite, ~0,2–2 s |
 | Browser practice tay không | Model + Idle, đấm/đá, chạy, HUD đúng |
 | Browser practice kiếm | Đổi bộ, kiếm gắn tay, chém + projectile, HUD 4 skill |
 | Browser lobby | “Vào trận”, không còn chọn kit; thông báo bắt đầu tay không |
@@ -255,7 +265,7 @@ npm run dev:client   # http://localhost:5173
 - **Clip full-body**: mọi one-shot chiếm toàn thân; nếu sau này muốn upper-body layer (vừa chạy vừa chém) phải tách track theo xương như bản KayKit cũ.
 - **Timing**: clip UAL có độ dài khác timeline skill; `timeScale` bị clamp nên có thể lệch nhẹ.
 - **Bot tay không**: trận hiện tại bot chỉ đấm; chưa phản ánh cân bằng vũ khí.
-- **Tài liệu cũ**: `docs/skills-report.md` mô tả KayKit/clip cũ; chỉ dùng số liệu skill, bỏ qua phần model/animation.
+- **Tài liệu skill**: số liệu trong `kits.ts` là nguồn hiện hành; các mục VFX/SFX ngoài mục 4 vẫn cần đối chiếu `render.ts` khi sửa.
 - **Asset CC0**: giữ credit trong `docs/credits.md`; không commit file pack gốc.
 
 ---

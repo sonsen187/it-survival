@@ -1,6 +1,6 @@
 # Báo cáo hệ thống kỹ năng — IT Survival
 
-> **Cập nhật Đợt 2 (2026-12-10):** phần **model và animation** trong tài liệu này đã được thay bằng bộ wuxia (xem [`docs/progress.md`](progress.md)). Các tên model KayKit, clip KayKit và mô tả lower/upper layer bên dưới chỉ còn giá trị lịch sử; số liệu skill trong `kits.ts` vẫn là nguồn hiện hành. Các mục VFX/SFX vẫn đúng.
+> **Cập nhật 2026-12-11:** model và animation hiện dùng bộ wuxia (`wuxia_male.glb` + `wuxia_anims.glb`, 23 clip full-body). Mục 4 (Hám Sơn Chùy) và toàn bộ vòng range/underfoot/field đã cập nhật theo lần thiết kế lại gần nhất; các mục VFX/SFX còn lại đối chiếu `render.ts` khi sửa.
 
 Tài liệu này mô tả **đúng những gì đang chạy trong code** tại thời điểm hiện tại: số liệu, animation, VFX, SFX, icon và các hệ thống phụ trợ. Nguồn dữ liệu là `packages/sim/src/kits.ts`; phần hình/tiếng nằm trong `apps/client/src/{render,vfx,audio,icons,characters,predict}.ts` và `main.ts`.
 
@@ -106,13 +106,13 @@ Ramp khoảng cách: `giá trị = base + (đích − base) × min(d / over, 1)`
 
 ### 2.2 Animation
 
-- Model: `KIT_MODEL` — kiếm → `rogue.glb`, chùy → `knight.glb`, hỏa → `mage.glb` (KayKit Adventurers, CC0).
-- Vũ khí procedural gắn xương tay (`handslotr`/`handslotl`): kiếm khí phát sáng, 2 chùy vàng, găng tay lửa.
-- `AnimationMixer`, crossfade **0,1s**; lower/upper layer tách theo xương; locomotion (Idle/Run/Strafe/Backpedal) chọn theo vận tốc EMA + hysteresis, `timeScale` làm mượt.
+- Model: `KIT_MODEL` — cả 3 kit và tay không dùng chung `wuxia_male.glb`; animation `wuxia_anims.glb` (23 clip, CC0 Quaternius).
+- Vũ khí procedural gắn xương tay (`hand_r`/`hand_l`): kiếm khí phát sáng, 2 chùy cầu vàng, găng tay lửa.
+- `AnimationMixer`, crossfade **0,1s**; loop full-body theo tốc độ (Idle/Jog/Sprint/Walk), không có strafe/backpedal layer; loop chọn theo vận tốc, `timeScale` làm mượt.
 - One-shot theo pha: clip `anim.windup` khi vào windup, `anim.active` khi vào active; `timeScale = clipDuration / phaseDuration`, kẹp **0,9–2,4** để đòn không bị cắt giữa chừng.
 - Đánh thường: `anim.steps[]` đổi clip theo nhịp combo (xem từng kit).
 - Procedural: `anim.spin` (whirl xoay 720°/s), `anim.arc` (leap nhấc model theo sin, cao 3m).
-- Hit flinch: clip `Hit_A` chuyển thành additive so với upper Idle; chết: `Death_A` full-body.
+- Hit flinch: clip `Hit_Chest`/`Hit_Knockback`; chết: `Death01` full-body.
 
 ### 2.3 VFX engine
 
@@ -149,7 +149,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 ### 2.6 HUD, icon, mobile
 
 - Icon: SVG 128×128, khung bo 16, gradient nền theo `kit.color`/`color2`, nét dày 7,5.
-- Skillbar: LMB + 1–4, overlay cooldown quét + số giây, GCD làm mờ, thanh cast, trạng thái Bị Thương/Tê Liệt/Né/DR/Khiên.
+- Skillbar: LMB + 1–4, overlay cooldown quét + số giây, GCD làm mờ, trạng thái Bị Thương/Tê Liệt/Né/DR/Khiên. Không còn thanh cast trên HUD; cast chỉ có vòng cảnh báo windup mảnh dưới đất.
 - Mobile: nút tròn basic + 4 skill, giữ để xem preview, thả để cast (giống PC).
 - PC: `1–4`, `LMB/Space`, `Tab` khóa mục tiêu, `V` nhặt kit, `M` tắt tiếng.
 
@@ -169,7 +169,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,1 / 0,05 / 0,35 |
 | Combo | 4 nhịp; nhịp 4 nặng |
 
-**Animation**: nhịp 0 `Dualwield_Melee_Attack_Slice`, nhịp 1 `1H_Melee_Attack_Chop`, crossfade 0,1s; tốc clip co theo windup 0,25s.
+**Animation**: nhịp 0–3 `Sword_Regular_A/B/C/Combo`; crossfade 0,1s; tốc clip co theo windup 0,25s.
 
 **VFX**
 - Windup (`basicFx`): lưỡi liềm additive 1,1m tại mũi chém + 6 tia lam.
@@ -189,7 +189,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,4 / 0,35 / 0,3; hit tại 0,3s active |
 | Trạng thái | 30% choáng 1s |
 
-**Animation**: windup `Spellcast_Raise`, active `Spellcast_Shoot`.
+**Animation**: windup + active `Spell_Simple_Shoot`.
 
 **VFX**
 - Windup: glow tay trái + hút hạt vào tay + **phi kiếm** (sword prop xoay 16 rad/s, glow trắng) bay cung tới điểm aim, để ribbon `Strips` lam; khi tới nơi cắm xuống từ độ cao 3m.
@@ -209,7 +209,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,5 / 0,5 / 0,35; hit tại 0s và 0,4s |
 | Trạng thái | Mỗi đợt 25% choáng 1s |
 
-**Animation**: windup `Spellcast_Long`, active `Spellcast_Shoot`.
+**Animation**: windup `Sword_Regular_A`, active `Sword_Heavy_Combo`.
 
 **VFX**
 - Windup: trận đồ rune 2,2m→3m xoay, alpha 0,85, hút 12 hạt xanh; telegraph vòng 3m.
@@ -229,7 +229,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Hiệu ứng | Khiên 25% HP tối đa trong 5s |
 | Timeline | 0,15 / 5 / 0,15, `free` (không khóa hành động) |
 
-**Animation**: windup `Spellcast_Raise`; buff không khóa nên locomotion chạy bình thường.
+**Animation**: windup `Sword_Block`; buff không khóa nên locomotion chạy bình thường.
 
 **VFX**
 - Windup: vòng sáng dưới chân 0,7→1,2m.
@@ -250,7 +250,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Trạng thái | Choáng 0,5s → 1,5s theo `d/14` |
 | Di chuyển | Lao 14m, tốc 56 m/s, dừng trước vật cản |
 
-**Animation**: windup + active `Dualwield_Melee_Attack_Slice`; model lao theo hướng.
+**Animation**: windup `Sword_Dash`; model lao theo hướng.
 
 **VFX**
 - Windup: glow tay + vệt sáng sau lưng 3m.
@@ -265,24 +265,25 @@ Web Audio tổng hợp hoàn toàn, không file:
 
 ## 4. HÁM SƠN CHÙY MÔN
 
-**HP 1300 · ATK 100 · tốc 5 · màu `#F2B632` / `#B5482A` · model knight · 2 chùy vàng.**
+**HP 1300 · ATK 100 · tốc 5 · màu `#F2B632` / `#B5482A` · model wuxia nam · 2 chùy cầu vàng.**
+
+**Vòng hiển thị (toàn bộ kit)**: vòng tầm/ngắm/khóa/trạng thái, vành sân lửa và viền hiệu ứng tròn dùng nét mảnh, mờ, alpha thấp; không còn viền dày. Vòng bo giữ nguyên.
 
 ### 4.1 Khai Sơn Chùy (`hammer_basic`)
 
 | | |
 |---|---|
-| Hình | `cone` 90°, radius 4m |
-| Tầm / chu kỳ | 4m / 0,6s |
-| Sát thương | 50/50/60/80% ATK |
-| Timeline | 0,12 / 0,05 / 0,43 |
+| Hình | `cone` 90°, radius 3,7m (nhịp 4: 110°, 4,2m) |
+| Tầm / chu kỳ | 3,7m / 0,30s ×3 + 0,80s |
+| Sát thương | 30/30/36/90% ATK |
+| Timeline | 0,07/0,05/0,18 ×3; 0,36/0,07/0,37 |
 | Combo | 4 nhịp, reset sau 1s |
 
-**Animation**: nhịp 0 `1H_Melee_Attack_Chop`, nhịp 1 `Dualwield_Melee_Attack_Slice`, nhịp 2 `1H_Melee_Attack_Chop`; lunge tới trong windup.
+**Animation**: windup `Sword_Heavy_Combo`; các nhịp `Sword_Heavy_Combo`, `Sword_Regular_A/B`, `Sword_Heavy_Combo`.
 
 **VFX**
-- Mỗi nhịp: 8 dải vàng quét theo cung 90° (dài 1,5m) + bụi đất.
-- Nhịp 4 (step 3, hit heavy): vết nứt đất + sóng vàng 2,2m + 10 cụm bụi + rung 0,16.
-- Trúng: 9 tia vàng, sóng 2m, bụi, rung 0,08.
+- Vệt chém gắn xương chùy (core + 2 lớp glow) chỉ phát khi đầu chùy di chuyển trong không gian nhân vật.
+- Trúng: 5 tia vàng (nhịp 4: 8), sóng 2m (2,8m), bụi đất; rung 0,08 (0,18).
 
 **SFX**: noise lowpass 700→140 (vù nặng) + sine 110→44 (bụp) + noise bandpass 1500→300 trễ 0,03 (kim loại).
 **Icon**: hai đầu chùy bắt chéo.
@@ -298,12 +299,12 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Trạng thái | Định thân **mục tiêu chính** 1s |
 | Di chuyển | Nhảy parabol tới điểm, 11m / 22 m/s, model nhấc cao 3m |
 
-**Animation**: windup + active `1H_Melee_Attack_Chop`; `anim.arc = 3` nâng model theo `sin(π·progress)`.
+**Animation**: windup + active `Sword_Block`; `anim.arc = 3` nâng model theo `sin(π·progress)`. Cả hai chùy được neo vào một điểm cầm trước ngực (cách thân ~0,3m) nên hai đầu chùy nằm sát nhau trước mặt khi bay; nửa cuối active cả hai xoay xuống-trước, tụ lại ±0,3m ngang, cách nhân vật ~1,1m và giữ tư thế nện đến hết recovery.
 
 **VFX**
-- Windup: bụi bật + glow tay.
-- Bay: 2 tia sét (`Strips` trắng-xanh) quanh chùy + 6 tia.
-- Tiếp đất: vết nứt 2,2→3m, sóng vàng 3,4m + sóng trắng 1,6m, 14 cụm bụi, 10 tia, rung **0,32** (mạnh nhất game cùng roar).
+- Windup: 6 cụm bụi; đã bỏ glow tay đứng lại tại chỗ lấy đà.
+- Rời đất: bụi + glow đất nhỏ, không sóng tròn.
+- Tiếp đất: hai điểm va đập cách **nhân vật hiện tại 1,2m về trước**, lệch ngang ±0,32m (khớp hai đầu chùy); mỗi điểm có vết nứt, bụi, tia, glow; rung **0,42**. Không còn sóng/vòng tròn dưới chân; hiệu ứng chạy cả khi không trúng đích.
 
 **SFX**: sawtooth 140→34 + noise lowpass 1400→90 (rít gió) + highpass 3500 (sấm nổ).
 **Icon**: chùy lao xuống + tia sét + đất nứt.
@@ -318,12 +319,12 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,2 / 3 / 0,4, `channel` |
 | Di chuyển | 60% tốc (3 m/s), choáng thì ngắt |
 
-**Animation**: xoay model 720°/s trong active; windup `Spellcast_Raise`.
+**Animation**: xoay model 720°/s trong active; windup `Sword_Block`. Hai chùy được neo ở điểm cầm trước ngực và hướng theo trục thân (không theo cổ tay), nên cả hai đầu chùy luôn ở trước mặt và lộ rõ khi xoay.
 
 **VFX**
-- Windup: hút 14 hạt cam + 10 tia.
-- Sustain: 2 vòng torus additive (1,5m cam, 2,2m vàng) xoay 9 rad/s; mỗi 0,045s hút bụi vào + 2 tia + 2 ribbon xoắn ốc đỏ/vàng.
-- Mỗi hit: 7 tia + sóng nhỏ + rung 0,04.
+- Windup: 9 hạt bụi hút vào + glow tay; không còn vòng đất.
+- Sustain: một đĩa gió ngang shader sát đất (bán kính 2,2m, 9 dải xoắn ốc) chạy bằng `uTime`; alpha thấp, rìa mờ dần; **không có vành/torus dưới đất**, không hạt/tia/ribbon mỗi frame.
+- Mỗi hit: 6 tia + rung 0,04; không sóng tròn.
 
 **SFX**: saw 180→260 + triangle 360→520 + 2 noise bandpass quét (700→1400, 1400→500) dài 0,9s — tiếng “vù vù” lặp theo nhịp.
 **Icon**: vòng xoáy + hai chùy đối xứng.
@@ -337,9 +338,9 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Hiệu ứng | Giảm 35% sát thương 6s + hồi ngay 10% HP tối đa |
 | Timeline | 0,3 / 6 / 0,1, `free` |
 
-**Animation**: windup `Spellcast_Raise`; buff không khóa.
+**Animation**: windup `Sword_Block`; buff không khóa.
 
-**VFX**: chuông vàng úp quanh người (`bell` + vành `bellRim`, alpha 0,7 ± 0,1) + hạt vàng bay lên mỗi 0,13s; khi bật có sóng vành 1,8m + glow. Vòng trạng thái dưới chân màu vàng khi còn DR.
+**VFX**: chuông vàng dựng bằng `LatheGeometry` (thân loe, quai + núm + quả lắc), vành miệng mảnh 1,55m (tube 0,015, alpha 0,5); thân chuông alpha 0,8 ± 0,1; lớn dần từ 0,35 lên 1 khi xuất hiện, có một sóng vành. Không phát hạt mỗi frame. Vòng trạng thái dưới chân màu vàng khi còn DR, nét mảnh/alpha thấp.
 
 **SFX**: 3 sine 392/588/784 Hz (chuông đồng) + noise 2200 + triangle 196 Hz ngân dài.
 **Icon**: chuông vàng bao bóng người.
@@ -350,11 +351,11 @@ Web Audio tổng hợp hoàn toàn, không file:
 |---|---|
 | Cast | self |
 | Hồi | 25s |
-| Sát thương | 150% ATK trong 4,5m |
+| Sát thương | 150% ATK trong 5m |
 | Timeline | 0,5 / 0,3 / 0,4 |
 | Trạng thái | Bị Thương 4s |
 
-**Animation**: windup `Spellcast_Long`.
+**Animation**: windup `Sword_Heavy_Combo`.
 
 **VFX**: 3 vòng sóng vàng cách nhau 0,1s (`later`), mỗi vòng kéo bụi vào; 16 tia đỏ-cam; rung 0,26. Nạn nhân có vòng trạng thái đỏ dưới chân (Bị Thương).
 
@@ -377,7 +378,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,1 / 0,05 / 0,3 |
 | Combo | 4 nhịp; nhịp 4 nặng |
 
-**Animation**: nhịp 0 `Spellcast_Shoot`, nhịp 1 `Spellcast_Raise`; lunge nhẹ trong windup.
+**Animation**: nhịp 0–3 `Punch_Jab`, `Punch_Cross`, `Sword_Regular_A`, `Sword_Heavy_Combo`; lunge nhẹ trong windup.
 
 **VFX**: glow bàn tay + 12 tia lửa phụt 1,1m, tàn than rơi (gravity 4). Trúng: 11 tia + glow + rung 0,05. Không có mesh bàn tay lửa riêng — hiệu ứng là cụm hạt + flash.
 
@@ -395,7 +396,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Trạng thái | Chậm 30% / 1,5s |
 | Giới hạn | Tối đa 3 rồng trúng một địch mỗi lần cast (`castHits`) |
 
-**Animation**: windup `Spellcast_Long`, active `Spellcast_Shoot`.
+**Animation**: windup + active `Spell_Simple_Shoot`.
 
 **VFX**
 - Windup: glow 5 đầu ngón theo quạt 60°.
@@ -416,7 +417,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Timeline | 0,3 / 0,2 / 0,3; hit tại 0,15s active |
 | Trạng thái | Định thân 2s + chậm 30% 2s |
 
-**Animation**: windup `Spellcast_Raise`, active `Spellcast_Shoot`.
+**Animation**: windup + active `Spell_Simple_Shoot`.
 
 **VFX**
 - Windup: rune dưới đất + 10 hạt lửa + **rắn lửa** (cụm glow cam/vàng) trườn tới mục tiêu.
@@ -435,7 +436,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Hiệu ứng | +30% tốc chạy, +35% né trong 8s |
 | Timeline | 0,4 / 8 / 0, `free` |
 
-**Animation**: windup `PickUp` (động tác uống).
+**Animation**: windup `Consume` (động tác uống).
 
 **VFX**: khi bật — 10 giọt rượu tím + 8 tia cam, **3 bóng mờ** (silhouette sprite) xuất hiện lệch 0,09s phía sau, **6 bướm sáng** cam/vàng bay lượn 1–1,6s, chữ **“NÉ”** nổi trên đầu. Trong 8s, vòng trạng thái? Không: `evading` không tô ring; chỉ animation chạy lảo đảo (locomotion hiện có).
 
@@ -453,7 +454,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 | Volley | mỗi 1s bắn 1 hỏa cầu 60% vào địch gần nhất trong vành 3m ngoài |
 | Timeline | 0,6 / 0,3 / 0,3 |
 
-**Animation**: windup `Spellcast_Long`, active `Spellcast_Shoot`.
+**Animation**: windup + active `Sword_Heavy_Combo`.
 
 **VFX**
 - Windup: vòng lửa 0,6→1,4m + 14 hạt.
@@ -473,7 +474,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 - Hit number: mọi hit ≥ 5 máu; hit đánh thường có tracer từ vị trí nguồn; né hiện “NÉ” (amount 0).
 - Vòng trạng thái chân: vàng = DR, đỏ = Bị Thương, xanh = Tê Liệt (ưu tiên DR > wounded > slow).
 - Khiên: cầu fresnel + 4 kiếm ảo (chỉ kit kiếm); vỡ → sóng + 16 mảnh.
-- Chết: `Death_A`, xám body, rơi kit; trong practice dùng H để hồi máu, G để hồi dummy.
+- Chết: `Death01`, xám body, rơi kit; trong practice dùng H để hồi máu, G để hồi dummy.
 - Practice: `T` vô hạn CD, `B` hitbox, `H` hồi máu, `G` hồi dummy, nút 20 dummy để đo FPS.
 
 ---
@@ -490,7 +491,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 
 ## 7. Giới hạn / khác biệt đáng biết
 
-1. **Animation dùng bộ clip KayKit** (Idle, Run, Strafe, Backpedal, Death, Hit, Spellcast Raise/Shoot/Long, 1H Chop, Dualwield Slice, PickUp). Không có keyframe riêng cho từng mô tả võ thuật; khác biệt được tạo bằng clip phù hợp + co tốc clip + xoay/nhấc procedural + VFX. Các nhịp combo dùng clip khác nhau nhưng không phải chuyển động tay trái/phải thật.
+1. **Animation dùng bộ clip wuxia 23 clip** (Idle/Jog/Sprint/Walk, Punch, Kick, Sword Regular/Heavy/Combo/Dash/Block, Spell Simple Shoot, Hit/Death/PickUp/Consume). Không có keyframe riêng cho từng mô tả võ thuật; khác biệt được tạo bằng clip phù hợp + co tốc clip + xoay/nhấc/neo vũ khí procedural + VFX. Chưa có animation set riêng cho chùy và hỏa.
 2. **SFX tổng hợp**, không file; mô tả trong đề được ánh xạ sang lớp oscillator/noise gần nhất. Không dùng `THREE.PositionalAudio`; dùng Web Audio pan + level + reverb (tương đương về định vị).
 3. **VFX rắn lửa/rồng** là sprite/glow procedural (không model rồng/rắn); “vỡ kính” của khiên là hạt, không mesh mảnh kính.
 4. **Target cast** (`fire_bind`): client chạy animation/VFX ngay, server quyết định trúng/trượt; hit không được dự đoán local.

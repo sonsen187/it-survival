@@ -126,7 +126,7 @@ npm -w @is/client run build
 
 Checklist tay:
 
-- [ ] Lobby hiện 3 kit; chọn; trận bắt đầu; đủ 20 slot.
+- [ ] Lobby vào trận tay không; đủ 20 slot; nhặt vũ khí bằng `V`.
 - [ ] Di chuyển, biên map, collision; bot di chuyển.
 - [ ] Giữ LMB: vòng tầm hiện; thả: ẩn ngay; đòn thường trúng target gần nhất/lock.
 - [ ] Tab/Shift+Tab đổi lock; lock mất khi chết/stealth/ra 30m.

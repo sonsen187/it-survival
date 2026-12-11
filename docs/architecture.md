@@ -34,7 +34,7 @@ flowchart LR
   PROTO --- SNAP
 ```
 
-- **Một process server** giữ một phòng toàn cầu, tối đa 12 entity, bot lấp phần còn lại.
+- **Một process server** giữ một phòng toàn cầu, tối đa 20 entity, bot lấp phần còn lại.
 - Client gửi **ý định** (hướng di chuyển, hướng ngắm, cast, đòn thường, target) — không gửi vị trí/damage.
 - Server mô phỏng bằng `packages/sim`, gửi snapshot đã lọc theo vùng nhìn.
 - Client dự đoán phần của mình, hòa giải theo `ack`, nội suy người khác.
@@ -120,14 +120,14 @@ Chi tiết:
 
 ## 8. Client render & cảm giác
 
-- Camera top-down cố định hướng, cao ~42, lùi ~26, fov 50; `?cam=` (DEV) chỉnh scale 0.3–2.
-- Nhân vật: GLTFLoader + `SkeletonUtils.clone`; một SkinnedMesh/nhân vật (body + props đã merge, 1 primitive), scale theo xương `head`–`foot` ~1.55m; fallback cylinder khi asset lỗi.
-- Animation 2 layer: lower/upper split, strafe/backpedal, additive Hit flinch; cast/basic chỉ chiếm upper body; death full-body.
+- Camera top-down cố định hướng, cao **25,5**, lùi **17**, FOV **50**; `?cam=` (DEV) chỉnh scale 0.3–2.
+- Nhân vật: GLTFLoader + `SkeletonUtils.clone`; một GLB wuxia nam ~1,75m, 65 bone; fallback cylinder khi asset lỗi.
+- Animation: loop full-body theo tốc độ + one-shot toàn thân cho đánh thường/skill/hit/death; 23 clip dùng chung, crossfade 0,1s; không còn upper-body layer/strafe additive.
 - Render batching: map box InstancedMesh, loot instanced + glow Points, tracer LineSegments, bars/shadows InstancedMesh; frustum culling bật.
-- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, vòng telegraph, status ring (Bị Thương/Tê Liệt/Khiên/Giảm ST), tường bão, blob shadow, camera trauma; VFX riêng theo 15 skill (kiếm khí, phi kiếm, âm dương trận, lốc chùy, rồng lửa, hỏa xà, hỏa trận).
+- VFX: pool hạt additive + bụi, shockwave, flash, trail projectile, telegraph/range/status ring **mảnh, mờ** (texture mềm hoặc geometry ≈1,2%), tường bão, blob shadow, camera trauma; VFX riêng theo 12 kỹ năng chủ động + 3 đòn thường.
 - SFX: WebAudio tổng hợp (không asset), reverb IR sinh tại chỗ, compressor master, voice cap 32, dedupe; voice ưu tiên ≥2 giữ ~8 slot, âm thanh theo khoảng cách dùng level 0–1 với gain per-voice, ambient/storm là noise loop lọc tạo khi unlock, heartbeat khi máu dưới 25%.
-- Đòn thường: ring tầm khi giữ LMB/Space, lock `Tab`, auto-walk tới tầm, tracer/impact riêng theo skill từ hit event; cast có vòng cảnh báo windup + thanh cast.
-- Nhân vật không xoay theo chuột: movement-facing, attack/cast-facing; tooltip 15 skill khi hover HUD; phím 1-4 và nút tròn mobile.
+- Đòn thường: ring tầm mảnh khi giữ LMB/Space, lock `Tab`, auto-walk tới tầm, tracer/impact riêng theo skill từ hit event; cast có vòng cảnh báo windup mảnh, **không còn thanh cast trên HUD**.
+- Nhân vật không xoay theo chuột: movement-facing, attack/cast-facing; tooltip kỹ năng khi hover HUD; phím 1-4 và nút tròn mobile.
 
 ## 9. Luồng dữ liệu một input
 
@@ -151,7 +151,7 @@ sequenceDiagram
 | Top-down 3D thay vì third-person | Giữ cảm giác Liên Quân, giảm chi phí animation/asset/netcode, AOI ngắn |
 | Không máy bay/nhảy dù | Bỏ hẳn một hệ thống; spawn ngẫu nhiên trên vòng ground |
 | Sim thuần dùng chung | Prediction/practice/server chạy cùng luật, tránh lệch |
-| JSON protocol | 12 người, băng thông nhỏ; ưu tiên đơn giản; binary chỉ khi cần |
+| JSON protocol | 20 người, băng thông nhỏ; ưu tiên đơn giản; binary chỉ khi cần |
 | Không physics engine | Kiểm soát chính xác, netcode ổn định, ít phụ thuộc |
 | AOI 72m + fog | Giảm băng thông và chặn wallhack/zoom hiệu quả hơn ẩn UI |
 | SFX tổng hợp | Không asset, không license, offline |
