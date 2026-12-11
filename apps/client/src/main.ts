@@ -50,9 +50,6 @@ const kitNameEl = document.getElementById('kitName') as HTMLDivElement;
 const hpFillEl = document.getElementById('hpFill') as HTMLDivElement;
 const hpTextEl = document.getElementById('hpText') as HTMLSpanElement;
 const statusRowEl = document.getElementById('statusRow') as HTMLDivElement;
-const castBarEl = document.getElementById('castBar') as HTMLDivElement;
-const castNameEl = document.getElementById('castName') as HTMLSpanElement;
-const castFillEl = document.getElementById('castFill') as HTMLElement;
 const skillbarEl = document.getElementById('skillbar') as HTMLDivElement;
 const swapEl = document.getElementById('swapInfo') as HTMLDivElement;
 const swapTextEl = swapEl.querySelector('span') as HTMLSpanElement;
@@ -1504,29 +1501,6 @@ function updateHud(s: PlayerState): void {
       updateSlot(ref.ui, s.cd[ref.index], kit.abilities[ref.index].cooldown, s.gcdTicks > 0);
     }
     ref.ui.el.classList.toggle('dead', !s.alive);
-  }
-
-  const cast = s.cast;
-  if (cast) {
-    const def = cast.slot === -1 ? basicById(cast.ability) : abilityById(cast.ability);
-    const timeline = def
-      ? 'steps' in def
-        ? basicTiming(def, cast.step ?? 0).timeline
-        : def.timeline
-      : undefined;
-    const sec =
-      cast.phase === 'windup'
-        ? timeline?.windup ?? 0
-        : cast.phase === 'active'
-          ? timeline?.active ?? 0
-          : timeline?.recovery ?? 0;
-    const total = Math.max(1, Math.ceil(sec * TICK_RATE));
-    const progress = 1 - Math.min(1, cast.ticks / total);
-    castBarEl.classList.add('on');
-    castNameEl.textContent = `${def?.name ?? cast.ability} · ${PHASE_LABEL[cast.phase] ?? cast.phase}`;
-    castFillEl.style.width = `${Math.max(0, Math.min(100, progress * 100)).toFixed(1)}%`;
-  } else {
-    castBarEl.classList.remove('on');
   }
 
   const chips: string[] = [];

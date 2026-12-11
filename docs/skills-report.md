@@ -132,10 +132,9 @@ Pool dùng chung, additive, `depthWrite:false`, không cấp phát mỗi frame:
 
 Telegraph: mọi địch đang windup đều có vòng/cung/đường cảnh báo dưới đất trong suốt windup, màu theo ability; local có thêm preview khi giữ phím kỹ năng.
 
-### 2.4 Telegraph, cast bar, hitbox debug
+### 2.4 Telegraph, hitbox debug
 
 - `castTelegraph`: cone → sector, line/projectile → hình chữ nhật dài, circle/self → vòng tròn, alpha nhấp nháy.
-- `castBar`: thanh tiến trình pha trên đầu người cast, màu ability.
 - Hitbox debug (`B` trong practice): hiện sector/rect/circle cho skill đang preview và cast đang active.
 
 ### 2.5 SFX

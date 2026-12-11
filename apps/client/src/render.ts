@@ -77,6 +77,7 @@ interface PlayerVisual {
   nose?: THREE.Mesh;
   barIndex: number;
   barY: number;
+  headY: number;
   shield: THREE.Mesh;
   bell: THREE.Mesh;
   bellRim: THREE.Mesh;
@@ -91,9 +92,6 @@ interface PlayerVisual {
   tSectorMat: THREE.MeshBasicMaterial;
   tLine: THREE.Mesh;
   tLineMat: THREE.MeshBasicMaterial;
-  barBg: THREE.Sprite;
-  barFill: THREE.Sprite;
-  barFillMat: THREE.SpriteMaterial;
   model?: THREE.Group;
   anim?: AnimState;
   fallback: boolean;
@@ -241,9 +239,11 @@ const LOOP_SPEED: Record<string, number> = {
 };
 const CHAR_HEIGHT = 1.75;
 const CROSS = 0.1;
-const BASE_FOV = 50;
-const CAM_HEIGHT = 25.5;
-const CAM_BACK = 17;
+const BASE_FOV = 45;
+const CAM_HEIGHT = 21;
+const CAM_BACK = 22;
+/** Screen-space look-ahead toward the character's forward (-Z). */
+const CAM_LOOK_AHEAD = 1.5;
 /** Longest skill reach that must stay on screen; portrait cameras pull back to fit it. */
 const FIT_RANGE = 14;
 const TAN_HALF_FOV = Math.tan((BASE_FOV * Math.PI) / 360);
@@ -251,35 +251,132 @@ const FOV_KICK = 5;
 const FOV_KICK_TIME = 0.35;
 
 const BAR_CAPACITY = 128;
+const BAR_SCREEN_W = 84;
+const BAR_SCREEN_H = 15.75;
+const BAR_SCREEN_GAP = 7;
+const STATUS_SCREEN_W = 80;
+const STATUS_SCREEN_H = 36;
 const LOOT_CAPACITY = 64;
-const GLOW_SIZE_SCALE = 1 / Math.tan((50 * Math.PI) / 360);
+const GLOW_SIZE_SCALE = 1 / Math.tan((BASE_FOV * Math.PI) / 360);
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
-const WHITE_COLOR = new THREE.Color(0xffffff);
+const SWORD_FLAT_AXIS = new THREE.Vector3(1, 1, 1).normalize();
 
 function shared<T extends THREE.BufferGeometry | THREE.Material>(value: T): T {
   value.userData.shared = true;
   return value;
 }
 
+/** Low-poly double-edged blade: diamond cross-section, strong taper, sharp tip. */
+function createBladeGeometry(): THREE.BufferGeometry {
+  // Local +Y is the blade, X is thickness, Z is width. Centered on Y.
+  const rings = [
+    { y: -0.475, w: 0.08, t: 0.032 },
+    { y: 0.24, w: 0.075, t: 0.026 },
+    { y: 0.42, w: 0.045, t: 0.012 },
+  ];
+  const ringVerts = rings.map((r) => [
+    [0, r.y, r.w],
+    [r.t, r.y, 0],
+    [0, r.y, -r.w],
+    [-r.t, r.y, 0],
+  ]);
+  const positions: number[] = [];
+  const tri = (a: number[], b: number[], c: number[]) => positions.push(...a, ...b, ...c);
+  for (let r = 0; r < ringVerts.length - 1; r++) {
+    const a = ringVerts[r];
+    const b = ringVerts[r + 1];
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      tri(a[i], a[j], b[j]);
+      tri(a[i], b[j], b[i]);
+    }
+  }
+  const tip = [0, 0.475, 0];
+  const last = ringVerts[ringVerts.length - 1];
+  for (let i = 0; i < 4; i++) tri(last[i], tip, last[(i + 1) % 4]);
+  const base = ringVerts[0];
+  tri(base[0], base[2], base[1]);
+  tri(base[0], base[3], base[2]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeBarTexture(kind: 'bg' | 'fill' | 'ticks'): THREE.CanvasTexture {
+  const w = 256;
+  const h = 48;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  if (kind === 'bg') {
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, '#26313d');
+    grad.addColorStop(0.5, '#0b1119');
+    grad.addColorStop(1, '#05080c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(2, 2, w - 4, h - 4);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#c8a25a';
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,224,160,0.28)';
+    ctx.strokeRect(5, 5, w - 10, h - 10);
+  } else if (kind === 'fill') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(5, 5, w - 10, h - 10);
+    const gloss = ctx.createLinearGradient(0, 0, 0, h);
+    gloss.addColorStop(0, 'rgba(255,255,255,0.68)');
+    gloss.addColorStop(0.38, 'rgba(255,255,255,0.06)');
+    gloss.addColorStop(1, 'rgba(0,0,0,0.3)');
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.fillStyle = gloss;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    for (const p of [0.25, 0.5, 0.75]) {
+      const x = 5 + p * (w - 10);
+      ctx.fillStyle = 'rgba(3,8,12,0.78)';
+      ctx.fillRect(x - 2, 7, 4, h - 14);
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,221,151,0.55)';
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.1)';
+    ctx.fillRect(8, 7, w - 16, 8);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const GEO = {
   sphere: shared(new THREE.SphereGeometry(0.35, 10, 8)),
   ring: shared(new THREE.RingGeometry(0.9, 1, 56)),
   plane: shared(new THREE.PlaneGeometry(2, 2)),
+  bar: shared(new THREE.PlaneGeometry(1, 1)),
   disc: shared(new THREE.CircleGeometry(1, 40)),
   crescent: shared(new THREE.RingGeometry(0.55, 1, 28, 1, Math.PI / 2 - 0.95, 1.9)),
   torus: shared(new THREE.TorusGeometry(1, 0.045, 6, 48)),
-  blade: shared(new THREE.BoxGeometry(0.07, 0.95, 0.16)),
+  blade: shared(createBladeGeometry()),
   guard: shared(new THREE.BoxGeometry(0.3, 0.05, 0.09)),
   grip: shared(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 8)),
-  hammerHead: shared(new THREE.BoxGeometry(0.42, 0.34, 0.34)),
+  hammerHead: shared(new THREE.SphereGeometry(0.21, 12, 8)),
+  hammerBand: shared(new THREE.TorusGeometry(0.212, 0.025, 6, 20).rotateX(Math.PI / 2)),
+  hammerSocket: shared(new THREE.CylinderGeometry(0.08, 0.1, 0.14, 8)),
+  hammerWrap: shared(new THREE.CylinderGeometry(0.052, 0.052, 0.025, 8)),
+  hammerPommel: shared(new THREE.SphereGeometry(0.055, 8, 6)),
   hammerGrip: shared(new THREE.CylinderGeometry(0.045, 0.045, 0.92, 8)),
-  gauntlet: shared(new THREE.BoxGeometry(0.18, 0.2, 0.26)),
+  gauntlet: shared(new THREE.DodecahedronGeometry(0.17, 0)),
+  gauntletCuff: shared(new THREE.CylinderGeometry(0.14, 0.18, 0.14, 8)),
+  gauntletClaw: shared(new THREE.ConeGeometry(0.045, 0.14, 5)),
   cone: shared(new THREE.ConeGeometry(0.5, 1, 6)),
   wing: shared(new THREE.PlaneGeometry(0.9, 0.42)),
 };
 
-const W_SWORD = shared(new THREE.MeshBasicMaterial({ color: 0xdff4ff }));
+const W_SWORD = shared(new THREE.MeshBasicMaterial({ color: 0xdff4ff, side: THREE.DoubleSide }));
 const W_SWORD_GLOW = shared(
   new THREE.MeshBasicMaterial({
     color: 0x3aa8ff,
@@ -287,29 +384,14 @@ const W_SWORD_GLOW = shared(
     opacity: 0.42,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    side: THREE.DoubleSide,
   }),
 );
-const W_GOLD = shared(new THREE.MeshBasicMaterial({ color: 0xf2b632 }));
-const W_GOLD_GLOW = shared(
-  new THREE.MeshBasicMaterial({
-    color: 0xffd27a,
-    transparent: true,
-    opacity: 0.35,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  }),
-);
+const W_GOLD = shared(new THREE.MeshLambertMaterial({ color: 0xf2b632, flatShading: true }));
+const W_IRON = shared(new THREE.MeshLambertMaterial({ color: 0x69727c, flatShading: true }));
+const W_IRON_DARK = shared(new THREE.MeshLambertMaterial({ color: 0x272d34, flatShading: true }));
 const W_GRIP = shared(new THREE.MeshLambertMaterial({ color: 0x2a1a12 }));
-const W_GAUNTLET = shared(new THREE.MeshBasicMaterial({ color: 0xff6a1f }));
-const W_GAUNTLET_GLOW = shared(
-  new THREE.MeshBasicMaterial({
-    color: 0xff9a3d,
-    transparent: true,
-    opacity: 0.7,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  }),
-);
+const W_GAUNTLET = shared(new THREE.MeshLambertMaterial({ color: 0xff6a1f, flatShading: true }));
 const PHANTOM_MAT = shared(
   new THREE.MeshBasicMaterial({
     color: 0x9fdcff,
@@ -336,6 +418,7 @@ function buildSwordProp(): THREE.Group {
   glow.scale.set(1.8, 1.04, 1.9);
   const guard = new THREE.Mesh(GEO.guard, W_GOLD);
   guard.position.y = 0.14;
+  guard.rotation.y = Math.PI / 2;
   const grip = new THREE.Mesh(GEO.grip, W_GRIP);
   grip.position.y = 0.02;
   g.add(blade, glow, guard, grip);
@@ -346,12 +429,23 @@ function buildHammerProp(): THREE.Group {
   const g = new THREE.Group();
   const grip = new THREE.Mesh(GEO.hammerGrip, W_GRIP);
   grip.position.y = 0.44;
-  const head = new THREE.Mesh(GEO.hammerHead, W_GOLD);
-  head.position.y = 0.98;
-  const glow = new THREE.Mesh(GEO.hammerHead, W_GOLD_GLOW);
-  glow.position.y = 0.98;
-  glow.scale.setScalar(1.4);
-  g.add(grip, head, glow);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.y = 0.98;
+  const head = new THREE.Mesh(GEO.hammerHead, W_IRON);
+  const band = new THREE.Mesh(GEO.hammerBand, W_GOLD);
+  const socket = new THREE.Mesh(GEO.hammerSocket, W_GOLD);
+  socket.position.y = -0.19;
+  headGroup.add(head, band, socket);
+
+  const wrapLow = new THREE.Mesh(GEO.hammerWrap, W_GOLD);
+  wrapLow.position.y = 0.16;
+  const wrapHigh = new THREE.Mesh(GEO.hammerWrap, W_GOLD);
+  wrapHigh.position.y = 0.72;
+  const pommel = new THREE.Mesh(GEO.hammerPommel, W_GOLD);
+  pommel.position.y = -0.03;
+
+  g.add(grip, headGroup, wrapLow, wrapHigh, pommel);
   return markShared(g);
 }
 
@@ -359,11 +453,15 @@ function buildGauntletProp(): THREE.Group {
   const g = new THREE.Group();
   const shell = new THREE.Mesh(GEO.gauntlet, W_GAUNTLET);
   shell.position.y = 0.2;
-  shell.scale.set(1.2, 1.4, 1.2);
-  const glow = new THREE.Mesh(GEO.sphere, W_GAUNTLET_GLOW);
-  glow.position.y = 0.22;
-  glow.scale.setScalar(1.5);
-  g.add(shell, glow);
+  shell.scale.set(1.15, 1.3, 1.25);
+  const cuff = new THREE.Mesh(GEO.gauntletCuff, W_GOLD);
+  cuff.position.y = 0.04;
+  g.add(shell, cuff);
+  for (let i = -1; i <= 1; i++) {
+    const claw = new THREE.Mesh(GEO.gauntletClaw, W_GOLD);
+    claw.position.set(i * 0.09, 0.36, 0.03);
+    g.add(claw);
+  }
   return markShared(g);
 }
 
@@ -413,11 +511,13 @@ export class World {
   private pvLine: THREE.Mesh;
   private pvLineMat: THREE.MeshBasicMaterial;
 
-  private unitBox = new THREE.BoxGeometry(1, 1, 1);
   private barBg!: THREE.InstancedMesh;
   private barFill!: THREE.InstancedMesh;
+  private barFrame!: THREE.InstancedMesh;
   private barNext = 0;
   private barFree: number[] = [];
+  private barRight = new THREE.Vector3();
+  private barView = new THREE.Vector3();
   private shadowMesh!: THREE.InstancedMesh;
   private shadowNext = 0;
   private shadowFree: number[] = [];
@@ -620,29 +720,57 @@ export class World {
     this.scene.add(this.pvLine);
 
     this.barBg = new THREE.InstancedMesh(
-      this.unitBox,
-      new THREE.MeshBasicMaterial({ color: 0x1f2a36 }),
+      GEO.bar,
+      new THREE.MeshBasicMaterial({
+        map: makeBarTexture('bg'),
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
       BAR_CAPACITY,
     );
     this.barBg.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.barBg.frustumCulled = false;
+    this.barBg.renderOrder = 20;
     this.barFill = new THREE.InstancedMesh(
-      this.unitBox,
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      GEO.bar,
+      new THREE.MeshBasicMaterial({
+        map: makeBarTexture('fill'),
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        color: 0xffffff,
+      }),
       BAR_CAPACITY,
     );
     this.barFill.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.barFill.frustumCulled = false;
+    this.barFill.renderOrder = 21;
+    this.barFrame = new THREE.InstancedMesh(
+      GEO.bar,
+      new THREE.MeshBasicMaterial({
+        map: makeBarTexture('ticks'),
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+      BAR_CAPACITY,
+    );
+    this.barFrame.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.barFrame.frustumCulled = false;
+    this.barFrame.renderOrder = 22;
     for (let i = 0; i < BAR_CAPACITY; i++) {
       this.barBg.setMatrixAt(i, ZERO_MATRIX);
       this.barFill.setMatrixAt(i, ZERO_MATRIX);
-      this.barFill.setColorAt(i, this.tmpColor.setHex(0x4ade80));
+      this.barFrame.setMatrixAt(i, ZERO_MATRIX);
+      this.barFill.setColorAt(i, this.tmpColor.setHex(0x51e08a));
     }
     this.barBg.instanceMatrix.needsUpdate = true;
     this.barFill.instanceMatrix.needsUpdate = true;
+    this.barFrame.instanceMatrix.needsUpdate = true;
     this.barFill.instanceColor!.setUsage(THREE.DynamicDrawUsage);
     this.barFill.instanceColor!.needsUpdate = true;
-    this.scene.add(this.barBg, this.barFill);
+    this.scene.add(this.barBg, this.barFill, this.barFrame);
 
     this.shadowMesh = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1.6, 1.6),
@@ -1805,30 +1933,21 @@ export class World {
     const blade = new THREE.Mesh(GEO.blade, core);
     blade.position.y = 0.66;
     blade.scale.set(1.15, 1, 0.7);
-    const ridge = new THREE.Mesh(GEO.blade, core);
-    ridge.position.y = 0.66;
-    ridge.scale.set(0.42, 1, 0.95);
     const glow = new THREE.Mesh(GEO.blade, aura);
     glow.position.y = 0.66;
     glow.scale.set(1.8, 1.04, 1.45);
-    const tip = new THREE.Mesh(GEO.cone, core);
-    tip.position.y = 1.22;
-    tip.rotation.x = Math.PI / 2;
-    tip.scale.set(0.16, 0.46, 0.12);
     const guard = new THREE.Mesh(GEO.guard, hilt);
     guard.position.y = 0.15;
     guard.scale.set(1.7, 1.5, 1.2);
-    const guardGlow = new THREE.Mesh(GEO.guard, aura);
-    guardGlow.position.y = 0.15;
-    guardGlow.scale.set(2, 1.7, 1.4);
+    guard.rotation.y = Math.PI / 2;
     const grip = new THREE.Mesh(GEO.grip, hilt);
     grip.position.y = 0.03;
     grip.scale.set(1, 1.4, 1);
     const pommel = new THREE.Mesh(GEO.sphere, hilt);
     pommel.position.y = -0.16;
     pommel.scale.setScalar(0.09);
-    holder.add(blade, ridge, glow, tip, guard, guardGlow, grip, pommel);
-    holder.rotation.x = Math.PI / 2;
+    holder.add(blade, glow, guard, grip, pommel);
+    holder.quaternion.setFromAxisAngle(SWORD_FLAT_AXIS, (Math.PI * 2) / 3);
     holder.position.z = -0.64;
     const g = new THREE.Group();
     g.add(holder);
@@ -1842,27 +1961,20 @@ export class World {
    */
   private spectralGreatsword(): THREE.Group {
     const fillMat = new THREE.MeshBasicMaterial({
-      color: 0x6fcfff,
+      color: 0xdff4ff,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.82,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     const auraMat = new THREE.MeshBasicMaterial({
-      color: 0x2f8cff,
+      color: 0x3aa8ff,
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.24,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
-    const edgeMat = new THREE.LineBasicMaterial({
-      color: 0xf2f9ff,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
     });
     const hiltMat = new THREE.MeshBasicMaterial({
       color: 0xdff4ff,
@@ -1888,13 +2000,6 @@ export class World {
     const aura = new THREE.Mesh(bladeGeo, auraMat);
     aura.position.y = -0.03;
     aura.scale.set(1.06, 1, 1.03);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(bladeGeo), edgeMat);
-    edges.position.y = 0.012;
-    const ridgeGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0.02, -0.46),
-      new THREE.Vector3(0, 0.02, 0.82),
-    ]);
-    const ridge = new THREE.Line(ridgeGeo, edgeMat.clone());
     const guard = new THREE.Mesh(GEO.guard, hiltMat);
     guard.position.set(0, 0.01, -0.62);
     guard.scale.set(2, 0.6, 1.2);
@@ -1906,7 +2011,7 @@ export class World {
     pommel.position.set(0, 0.01, -1.0);
     pommel.scale.setScalar(0.07);
     const g = new THREE.Group();
-    g.add(aura, blade, edges, ridge, guard, grip, pommel);
+    g.add(aura, blade, guard, grip, pommel);
     for (const sx of [-1, 1]) {
       const cap = new THREE.Mesh(GEO.sphere, hiltMat);
       cap.position.set(sx * 0.3, 0.01, -0.62);
@@ -2649,8 +2754,10 @@ void main() {
     if (kind === 'hammer') {
       const rh = buildHammerProp();
       const lh = buildHammerProp();
-      this.mountProp(right, rh, 0.65, 0.08, Math.PI / 2);
-      this.mountProp(left, lh, 0.65, 0.08, Math.PI / 2);
+      rh.rotation.set(0, 0, 5.89);
+      lh.rotation.set(0, 0, 0.39);
+      this.mountProp(right, rh, 1.0, 0.08, 0);
+      this.mountProp(left, lh, 1.0, 0.08, 0);
       const rt = new THREE.Object3D();
       rt.position.y = 0.98;
       rh.add(rt);
@@ -2727,14 +2834,6 @@ void main() {
     const tRingMat = this.previewMaterial(0xffffff, 0.3);
     const tSectorMat = this.previewMaterial(0xffffff, 0.22);
     const tLineMat = this.previewMaterial(0xffffff, 0.22);
-    const barFillMat = new THREE.SpriteMaterial({
-      map: this.softTex,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
 
     const statusTextMat = new THREE.SpriteMaterial({
       transparent: true,
@@ -2744,6 +2843,7 @@ void main() {
     });
     const statusText = new THREE.Sprite(statusTextMat);
     statusText.scale.set(2.4, 1.1, 1);
+    statusText.renderOrder = 30;
     statusText.visible = false;
 
     const flashMat = new THREE.SpriteMaterial({
@@ -2768,6 +2868,7 @@ void main() {
       group,
       barIndex: this.allocBar(),
       barY: 2.0,
+      headY: 1.8,
       shield,
       bell,
       bellRim,
@@ -2817,17 +2918,6 @@ void main() {
       tSectorMat,
       tLine: new THREE.Mesh(GEO.plane, tLineMat),
       tLineMat,
-      barBg: new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.softTex,
-          color: 0x475569,
-          transparent: true,
-          opacity: 0.85,
-          depthWrite: false,
-        }),
-      ),
-      barFill: new THREE.Sprite(barFillMat),
-      barFillMat,
     };
 
     visual.tRing.rotation.x = -Math.PI / 2;
@@ -2839,13 +2929,6 @@ void main() {
     visual.tLine.position.y = 0.06;
     visual.tLine.visible = false;
     group.add(visual.tRing, visual.tSector, visual.tLine);
-    visual.barBg.scale.set(2.2, 0.18, 1);
-    visual.barFill.scale.set(2.0, 0.1, 1);
-    visual.barBg.visible = false;
-    visual.barFill.visible = false;
-    visual.barBg.position.y = 2.6;
-    visual.barFill.position.y = 2.6;
-    group.add(visual.barBg, visual.barFill);
 
     group.add(shield, bell, bellRim, phantoms, statusText, flashFx, drunkAura);
 
@@ -2885,6 +2968,7 @@ void main() {
       model.position.y = baseY;
       model.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(model);
+      visual.headY = bounds.max.y;
       visual.barY = Math.max(2.0, bounds.max.y + 0.35);
       const boundSphere = bounds.getBoundingSphere(new THREE.Sphere());
       boundSphere.radius *= 2;
@@ -3022,8 +3106,10 @@ void main() {
     if (index < 0) return;
     this.barBg.setMatrixAt(index, ZERO_MATRIX);
     this.barFill.setMatrixAt(index, ZERO_MATRIX);
+    this.barFrame.setMatrixAt(index, ZERO_MATRIX);
     this.barBg.instanceMatrix.needsUpdate = true;
     this.barFill.instanceMatrix.needsUpdate = true;
+    this.barFrame.instanceMatrix.needsUpdate = true;
     this.barFree.push(index);
   }
 
@@ -3045,6 +3131,7 @@ void main() {
     if (index < 0) return;
     this.barBg.setMatrixAt(index, ZERO_MATRIX);
     this.barFill.setMatrixAt(index, ZERO_MATRIX);
+    this.barFrame.setMatrixAt(index, ZERO_MATRIX);
   }
 
   private hideShadow(index: number): void {
@@ -3528,26 +3615,6 @@ void main() {
     v.tRing.scale.setScalar(Math.max(0.4, hit.radius ?? 0.9));
   }
 
-  private castBar(v: PlayerVisual, cast: NonNullable<Pose['cast']>, def: CastDef | null): void {
-    if (!def) {
-      v.barBg.visible = false;
-      v.barFill.visible = false;
-      return;
-    }
-    const total = phaseTicks(def, cast.phase, cast.step ?? 0);
-    const progress = Math.min(1, Math.max(0, 1 - cast.ticks / total));
-    const full = v.barY + 0.95;
-    v.barBg.visible = true;
-    v.barFill.visible = true;
-    v.barBg.position.y = full;
-    v.barFill.position.y = full;
-    v.barBg.scale.set(2.2, 0.18, 1);
-    this.tmpColor.setHex(this.colorOf(cast.ability)).lerp(WHITE_COLOR, 0.45);
-    v.barFillMat.color.copy(this.tmpColor);
-    v.barFill.scale.set(2.0 * Math.max(0.04, progress), 0.1, 1);
-    v.barFill.position.x = -(1 - progress) * 1.0;
-  }
-
   private updateCast(v: PlayerVisual, id: string, pose: Pose, now: number): void {
     const cast = pose.cast;
     if (!cast) {
@@ -3555,8 +3622,6 @@ void main() {
         v.castPhase = '';
         v.castFxAbility = '';
         v.lastCastAbility = '';
-        v.barBg.visible = false;
-        v.barFill.visible = false;
         v.tRing.visible = false;
         v.tSector.visible = false;
         v.tLine.visible = false;
@@ -3572,7 +3637,6 @@ void main() {
     }
     v.castPhase = cast.phase;
     this.castTelegraph(v, def, cast, pose, id !== this.localId, now);
-    this.castBar(v, cast, def);
   }
 
   private updateSustain(v: PlayerVisual, pose: Pose, dt: number): void {
@@ -3760,7 +3824,6 @@ void main() {
         v.statusTextMat.needsUpdate = true;
       }
       v.statusText.visible = label !== '';
-      if (label) v.statusText.position.y = v.barY + 0.55 + Math.sin(now * 0.006) * 0.06;
     }
 
     this.updateSustain(v, pose, dt);
@@ -3769,20 +3832,58 @@ void main() {
     const frac = pose.maxHp > 0 ? Math.max(0, Math.min(1, pose.hp / pose.maxHp)) : 0;
     if (v.barIndex >= 0) {
       if (pose.alive) {
-        this.tmpQuat.identity();
-        this.tmpPos.set(pose.x, v.barY, pose.z);
-        this.tmpScale.set(1.6, 0.24, 0.08);
+        const head = this.tmpPos.set(pose.x, v.headY, pose.z).project(this.camera);
+        const ndcX = head.x;
+        const ndcY = head.y;
+        const ndcZ = head.z;
+        const centerPx = BAR_SCREEN_GAP + BAR_SCREEN_H / 2;
+        this.tmpPos.set(ndcX, ndcY + (centerPx * 2) / innerHeight, ndcZ).unproject(this.camera);
+        const barX = this.tmpPos.x;
+        const barY = this.tmpPos.y;
+        const barZ = this.tmpPos.z;
+        this.barView.copy(this.tmpPos).applyMatrix4(this.camera.matrixWorldInverse);
+        const depth = Math.max(0.1, -this.barView.z);
+        const pxPerWorld = innerHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360) * depth);
+        const barW = BAR_SCREEN_W / pxPerWorld;
+        const barH = BAR_SCREEN_H / pxPerWorld;
+        this.tmpQuat.copy(this.camera.quaternion);
+        this.barRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+
+        this.tmpPos.set(barX, barY, barZ);
+        this.tmpScale.set(barW, barH, 1);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.barBg.setMatrixAt(v.barIndex, this.tmpMat);
 
-        this.tmpPos.set(pose.x - (1 - frac) * 0.75, v.barY, pose.z);
-        this.tmpScale.set(Math.max(0.001, frac) * 1.5, 0.22, 0.1);
+        const fillW = Math.max(0.001, frac) * barW;
+        this.tmpPos
+          .set(barX, barY, barZ)
+          .addScaledVector(this.barRight, -(barW - fillW) / 2);
+        this.tmpScale.set(fillW, barH, 1);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.barFill.setMatrixAt(v.barIndex, this.tmpMat);
         this.barFill.setColorAt(
           v.barIndex,
-          this.tmpColor.setHex(frac > 0.5 ? 0x4ade80 : frac > 0.25 ? 0xfbbf24 : 0xef4444),
+          this.tmpColor.setHex(id === this.localId ? 0x51e08a : 0xff4d5a),
         );
+
+        this.tmpPos.set(barX, barY, barZ);
+        this.tmpScale.set(barW, barH, 1);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.barFrame.setMatrixAt(v.barIndex, this.tmpMat);
+
+        if (v.statusText.visible) {
+          const textPx = BAR_SCREEN_GAP + BAR_SCREEN_H + 6 + STATUS_SCREEN_H / 2;
+          const bob = Math.sin(now * 0.006) * 2;
+          this.tmpPos
+            .set(ndcX, ndcY + ((textPx + bob) * 2) / innerHeight, ndcZ)
+            .unproject(this.camera);
+          v.statusText.position.set(
+            this.tmpPos.x - v.group.position.x,
+            this.tmpPos.y - v.group.position.y,
+            this.tmpPos.z - v.group.position.z,
+          );
+          v.statusText.scale.set(STATUS_SCREEN_W / pxPerWorld, STATUS_SCREEN_H / pxPerWorld, 1);
+        }
       } else {
         this.hideBar(v.barIndex);
       }
@@ -4559,6 +4660,44 @@ void main() {
         this.renderer.setPixelRatio(next);
       }
     }
+    const k = 1 - Math.pow(0.0015, dt);
+    this.target.lerp(this.tmpPos.set(local.x, 0, local.z), k);
+
+    if (this.fovKick > 0) {
+      this.fovKick = Math.max(0, this.fovKick - dt);
+      const p = 1 - this.fovKick / FOV_KICK_TIME;
+      this.camera.fov = BASE_FOV + FOV_KICK * Math.sin(Math.PI * p);
+      this.camera.updateProjectionMatrix();
+    }
+
+    const tsec = now * 0.001;
+    this.trauma = Math.max(0, this.trauma - dt * 2.2);
+    const s = this.trauma * this.trauma;
+    const ox = Math.sin(tsec * 47) * 0.7 * s;
+    const oz = Math.cos(tsec * 39) * 0.45 * s;
+    const oy = Math.sin(tsec * 53) * 0.25 * s;
+    // PerspectiveCamera FOV is vertical: on a narrow screen the horizontal
+    // reach shrinks, so pull the camera back until a 14m target still fits.
+    const aspect = innerWidth / Math.max(1, innerHeight);
+    const need = FIT_RANGE / (TAN_HALF_FOV * aspect);
+    const baseDist = Math.hypot(CAM_HEIGHT, CAM_BACK) * this.camScale;
+    const fit = this.camScale * Math.max(1, need / baseDist);
+    this.camera.position.set(
+      this.target.x + ox,
+      CAM_HEIGHT * fit + oy,
+      this.target.z + CAM_BACK * fit + oz,
+    );
+    const camDist = Math.hypot(CAM_HEIGHT * fit, CAM_BACK * fit);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = Math.max(55, camDist - 25);
+    fog.far = Math.max(95, camDist + 55);
+    this.camera.lookAt(
+      this.target.x + ox * 0.4,
+      0,
+      this.target.z - CAM_LOOK_AHEAD + oz * 0.4,
+    );
+    this.camera.updateMatrixWorld();
+
     const me = this.ensure(this.localId, local.kit);
     this.paint(this.localId, me, local, fdt);
 
@@ -4581,6 +4720,7 @@ void main() {
 
     this.barBg.instanceMatrix.needsUpdate = true;
     this.barFill.instanceMatrix.needsUpdate = true;
+    this.barFrame.instanceMatrix.needsUpdate = true;
     this.barFill.instanceColor!.needsUpdate = true;
     this.shadowMesh.instanceMatrix.needsUpdate = true;
 
@@ -4619,40 +4759,7 @@ void main() {
     this.strips.update(fdt);
     this.beams.update(fdt);
 
-    const tsec = now * 0.001;
     this.paintLoot(tsec);
-
-    const k = 1 - Math.pow(0.0015, dt);
-    this.target.lerp(this.tmpPos.set(local.x, 0, local.z), k);
-
-    if (this.fovKick > 0) {
-      this.fovKick = Math.max(0, this.fovKick - dt);
-      const p = 1 - this.fovKick / FOV_KICK_TIME;
-      this.camera.fov = BASE_FOV + FOV_KICK * Math.sin(Math.PI * p);
-      this.camera.updateProjectionMatrix();
-    }
-
-    this.trauma = Math.max(0, this.trauma - dt * 2.2);
-    const s = this.trauma * this.trauma;
-    const ox = Math.sin(tsec * 47) * 0.7 * s;
-    const oz = Math.cos(tsec * 39) * 0.45 * s;
-    const oy = Math.sin(tsec * 53) * 0.25 * s;
-    // PerspectiveCamera FOV is vertical: on a narrow screen the horizontal
-    // reach shrinks, so pull the camera back until a 14m target still fits.
-    const aspect = innerWidth / Math.max(1, innerHeight);
-    const need = FIT_RANGE / (TAN_HALF_FOV * aspect);
-    const baseDist = Math.hypot(CAM_HEIGHT, CAM_BACK) * this.camScale;
-    const fit = this.camScale * Math.max(1, need / baseDist);
-    this.camera.position.set(
-      this.target.x + ox,
-      CAM_HEIGHT * fit + oy,
-      this.target.z + CAM_BACK * fit + oz,
-    );
-    const camDist = Math.hypot(CAM_HEIGHT * fit, CAM_BACK * fit);
-    const fog = this.scene.fog as THREE.Fog;
-    fog.near = Math.max(55, camDist - 25);
-    fog.far = Math.max(95, camDist + 55);
-    this.camera.lookAt(this.target.x + ox * 0.4, 0, this.target.z + oz * 0.4);
   }
 
   render(): void {
