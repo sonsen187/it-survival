@@ -129,13 +129,6 @@ interface PlayerVisual {
   statusText: THREE.Sprite;
   statusTextMat: THREE.SpriteMaterial;
   statusLabel: string;
-  flashFx: THREE.Sprite;
-  flashMat: THREE.SpriteMaterial;
-  flashUntil: number;
-  flashDur: number;
-  knockX: number;
-  knockZ: number;
-  knockAt: number;
   drunkAura: THREE.Mesh;
 }
 
@@ -244,8 +237,6 @@ const LOOP_CLIPS: Record<string, true> = {
 };
 const IDLE_CLIP = 'Idle_Loop';
 const DEATH_CLIP = 'Death01';
-const HIT_CLIP = 'Hit_Chest';
-const HIT_HEAVY_CLIP = 'Hit_Knockback';
 /** Nominal ground speed each locomotion loop was authored for (m/s). */
 const LOOP_SPEED: Record<string, number> = {
   Jog_Fwd_Loop: 3.5,
@@ -611,8 +602,6 @@ export class World {
   private neTex: THREE.Texture | null = null;
   private silhouetteTex: THREE.Texture;
   private statusTextures = new Map<string, THREE.Texture>();
-  private hitStopUntil = 0;
-
   private trauma = 0;
   private camScale = 1;
   private renderScale = Math.min(devicePixelRatio, 1);
@@ -1090,11 +1079,6 @@ export class World {
     this.trauma = Math.min(1, this.trauma + amount);
   }
 
-  /** Display-only freeze: simulation keeps stepping, visuals almost stop. */
-  hitStop(ms: number): void {
-    this.hitStopUntil = Math.max(this.hitStopUntil, performance.now() + ms);
-  }
-
   private shakeAt(x: number, z: number, amount: number): void {
     const d = Math.hypot(x - this.target.x, z - this.target.z);
     if (d < 32) this.trauma = Math.min(1, this.trauma + amount * (1 - d / 32));
@@ -1299,14 +1283,22 @@ export class World {
     this.timers.push({ at: performance.now() / 1000 + delay, run });
   }
 
-  castAt(ability: string, x: number, z: number, yaw: number): void {
-    const v = this.actorAt(x, z);
+  castAt(ability: string, x: number, z: number, yaw: number, actor?: PlayerVisual): void {
+    const v = actor ?? this.actorAt(x, z);
     if (v) this.beginCast(v, ability, x, z, yaw, performance.now(), true);
     else this.castWindupFx(ability, x, z, yaw);
   }
 
-  basicAt(ability: string, x: number, z: number, yaw: number, combo: number, fxDelayMs = 0): void {
-    const v = this.actorAt(x, z);
+  basicAt(
+    ability: string,
+    x: number,
+    z: number,
+    yaw: number,
+    combo: number,
+    fxDelayMs = 0,
+    actor?: PlayerVisual,
+  ): void {
+    const v = actor ?? this.actorAt(x, z);
     const def = this.defOf(ability);
     if (v) {
       const steps = def?.anim.steps;
@@ -1358,45 +1350,35 @@ export class World {
         up: 0.6,
       });
       this.glows.spawn(x, 1.05, z, 0xffffff, 1.8, 0.16, 0.55);
-      this.hitAnimAt(x, z);
       return;
     }
 
-    const ms = heavy ? 120 : 80;
     let dir = 0;
     if (srcX !== undefined && srcZ !== undefined) {
       const dl = Math.hypot(x - srcX, z - srcZ);
       if (dl > 1e-4) dir = Math.atan2(x - srcX, z - srcZ);
     }
-    const target = this.visualAt(x, z, 2.6);
-    if (target) {
-      target.flashUntil = performance.now() + ms;
-      target.flashDur = ms;
-      if (srcX !== undefined && srcZ !== undefined) {
-        let dx = x - srcX;
-        let dz = z - srcZ;
-        const len = Math.hypot(dx, dz);
-        if (len > 1e-4) {
-          dx /= len;
-          dz /= len;
-        } else {
-          dx = 0;
-          dz = 1;
-        }
-        const push = heavy ? 0.85 : 0.38;
-        target.knockX = dx * push;
-        target.knockZ = dz * push;
-        target.knockAt = performance.now();
-      }
-    }
-    // Only hits the local camera is close to should freeze the display; a
-    // fight on the far side of the arena must not stall local controls.
-    if (Math.hypot(x - this.target.x, z - this.target.z) < 24) {
-      this.hitStop(heavy ? 80 : 50);
-    }
-    if (heavy) this.shakeAt(x, z, 0.24);
+    // Hit reaction is VFX-only: a blood spray. Never play a flinch clip, flash,
+    // knockback or hitstop here, so a running or comboing fighter never stalls.
+    this.fx.burst(x, 1.05, z, {
+      count: heavy ? 14 : 9,
+      color: 0xb3121b,
+      speed: heavy ? 6 : 4.6,
+      life: 0.34,
+      size: 0.22,
+      gravity: 16,
+      up: 2.2,
+    });
+    this.fx.burst(x, 0.8, z, {
+      count: heavy ? 6 : 4,
+      color: 0x7d0a10,
+      speed: 2.6,
+      life: 0.42,
+      size: 0.3,
+      gravity: 10,
+      up: 0.9,
+    });
     this.hitFx(ability ?? '', x, z, heavy, step, dir);
-    this.hitAnimAt(x, z, heavy);
   }
 
   /** Real dodge feedback: the only place the NÉ text comes from. */
@@ -1448,8 +1430,10 @@ export class World {
     const x = v.group.position.x;
     const z = v.group.position.z;
     const yaw = v.group.rotation.y;
-    if (kind === 'basic') this.basicAt(ability, x, z, yaw, step ?? v.combo);
-    else this.castAt(ability, x, z, yaw);
+    // Never re-resolve by position here: actorAt() prefers the local player
+    // within 4m, which would play a nearby enemy's swing on the local model.
+    if (kind === 'basic') this.basicAt(ability, x, z, yaw, step ?? v.combo, 0, v);
+    else this.castAt(ability, x, z, yaw, v);
   }
 
   private beginCast(
@@ -2935,20 +2919,6 @@ void main() {
     statusText.renderOrder = 30;
     statusText.visible = false;
 
-    const flashMat = new THREE.SpriteMaterial({
-      map: this.silhouetteTex,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      depthTest: false,
-    });
-    const flashFx = new THREE.Sprite(flashMat);
-    flashFx.position.y = 1.2;
-    flashFx.scale.set(1.35, 2.7, 1);
-    flashFx.visible = false;
-
     const drunkAura = new THREE.Mesh(new THREE.SphereGeometry(0.82, 16, 10), this.aura(0xff8a3d, 0.9));
     drunkAura.position.y = 1.0;
     drunkAura.visible = false;
@@ -2985,13 +2955,6 @@ void main() {
       statusText,
       statusTextMat,
       statusLabel: '',
-      flashFx,
-      flashMat,
-      flashUntil: 0,
-      flashDur: 0,
-      knockX: 0,
-      knockZ: 0,
-      knockAt: 0,
       drunkAura,
       statusRing: new THREE.Mesh(
         GEO.plane,
@@ -3023,7 +2986,7 @@ void main() {
     visual.tLine.visible = false;
     group.add(visual.tRing, visual.tSector, visual.tLine);
 
-    group.add(shield, bell, bellRim, phantoms, statusText, flashFx, drunkAura);
+    group.add(shield, bell, bellRim, phantoms, statusText, drunkAura);
 
     visual.statusRing.rotation.x = -Math.PI / 2;
     visual.statusRing.position.y = 0.065;
@@ -3562,7 +3525,7 @@ void main() {
     if (a.loopAction === next) {
       if (a.loopOut) {
         a.loopOut = false;
-        next.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(CROSS).play();
+        next.setLoop(THREE.LoopRepeat, Infinity).fadeIn(CROSS).play();
       }
       return;
     }
@@ -3571,12 +3534,6 @@ void main() {
     if (prev && prev !== next) prev.fadeOut(CROSS);
     a.loopAction = next;
     a.loopOut = false;
-  }
-
-  private flinch(v: PlayerVisual, heavy = false): void {
-    const a = v.anim;
-    if (!a || a.dead) return;
-    this.playOneShot(v, heavy ? HIT_HEAVY_CLIP : HIT_CLIP);
   }
 
   private playOneShot(v: PlayerVisual, clip: string): void {
@@ -3623,20 +3580,6 @@ void main() {
     next.clampWhenFinished = true;
     next.timeScale = 1;
     next.reset().setLoop(THREE.LoopOnce, 1).fadeIn(CROSS).play();
-  }
-
-  private hitAnimAt(x: number, z: number, heavy = false): void {
-    let best: PlayerVisual | null = null;
-    let bd = 1.5;
-    for (const v of this.meshes.values()) {
-      if (!v.anim || !v.group.visible || v.anim.dead) continue;
-      const d = Math.hypot(v.group.position.x - x, v.group.position.z - z);
-      if (d < bd) {
-        bd = d;
-        best = v;
-      }
-    }
-    if (best) this.flinch(best, heavy);
   }
 
   private castTelegraph(
@@ -3833,27 +3776,9 @@ void main() {
       v.leapAir = false;
       if (pose.alive) this.leapLandingFx(pose.x, pose.z, v.leapDx, v.leapDz);
     }
-    let kx = 0;
-    let kz = 0;
-    if (v.knockAt > 0) {
-      const f = 1 - (now - v.knockAt) / 120;
-      if (f > 0) {
-        kx = v.knockX * f;
-        kz = v.knockZ * f;
-      } else {
-        v.knockAt = 0;
-      }
-    }
-    v.group.position.set(pose.x + kx, 0, pose.z + kz);
+    v.group.position.set(pose.x, 0, pose.z);
     v.group.rotation.y = pose.yaw;
     v.combo = pose.combo;
-
-    if (v.flashUntil > now) {
-      v.flashFx.visible = true;
-      v.flashMat.opacity = Math.min(1, (v.flashUntil - now) / Math.max(1, v.flashDur));
-    } else {
-      v.flashFx.visible = false;
-    }
 
     if (v.body) {
       const bodyMat = v.body.material as THREE.MeshLambertMaterial;
@@ -4764,9 +4689,6 @@ void main() {
   ): void {
     const now = performance.now();
     this.flushBasicFx(now);
-    // Hitstop is display-only: the simulation keeps its real tick rate, but
-    // animation, particles and trails almost stop for a few frames.
-    const fdt = now < this.hitStopUntil ? dt * 0.05 : dt;
     // Adaptive resolution with a wide hysteresis band: downscale below 50
     // FPS, upscale only above 59, so it settles instead of pulsing.
     this.fpsAcc += dt;
@@ -4825,12 +4747,12 @@ void main() {
     this.camera.updateMatrixWorld();
 
     const me = this.ensure(this.localId, local.kit);
-    this.paint(this.localId, me, local, fdt);
+    this.paint(this.localId, me, local, dt);
 
     for (const [id, pose] of remotes) {
       if (id === this.localId) continue;
       const v = this.ensure(id, pose.kit);
-      this.paint(id, v, pose, fdt);
+      this.paint(id, v, pose, dt);
       v.group.visible = true;
       this.lastSeen.set(id, now);
     }
@@ -4871,19 +4793,19 @@ void main() {
     }
 
     this.updateSwordSlashes(nowMs);
-    this.paintEffects(effects, fdt);
+    this.paintEffects(effects, dt);
     this.updateFxTimers(now / 1000);
-    this.updateTransients(now / 1000, fdt);
+    this.updateTransients(now / 1000, dt);
 
-    this.fx.update(fdt);
-    this.dust.update(fdt);
-    this.waves.update(fdt);
-    this.glows.update(fdt);
-    this.groundRings.update(fdt);
-    this.groundRunes.update(fdt);
-    this.groundCracks.update(fdt);
-    this.strips.update(fdt);
-    this.beams.update(fdt);
+    this.fx.update(dt);
+    this.dust.update(dt);
+    this.waves.update(dt);
+    this.glows.update(dt);
+    this.groundRings.update(dt);
+    this.groundRunes.update(dt);
+    this.groundCracks.update(dt);
+    this.strips.update(dt);
+    this.beams.update(dt);
 
     this.paintLoot(tsec);
   }
@@ -4974,7 +4896,6 @@ void main() {
     this.pvLine.visible = false;
     this.trauma = 0;
     this.fovKick = 0;
-    this.hitStopUntil = 0;
     this.camera.fov = BASE_FOV;
     this.camera.updateProjectionMatrix();
     this.hitboxDebug = false;

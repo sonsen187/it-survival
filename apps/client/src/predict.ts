@@ -6,6 +6,7 @@ import {
   stepPlayer,
   tryBasicAttack,
   tryCast,
+  type BasicAttackHint,
   type EffectState,
   type MapData,
   type MatchState,
@@ -111,6 +112,14 @@ function makeMatch(): MatchState {
   };
 }
 
+/** Prediction scratch state has no enemies, so point the strict basic at the aim target. */
+function basicHint(input: PlayerInput, p: PlayerState): BasicAttackHint | undefined {
+  if (!input.targetId) return undefined;
+  const len = Math.hypot(input.aimX, input.aimZ);
+  if (len < 1e-6) return undefined;
+  return { id: input.targetId, x: p.x + input.aimX / len, z: p.z + input.aimZ / len };
+}
+
 export class Prediction {
   state: PlayerState;
   pending: PlayerInput[] = [];
@@ -159,7 +168,7 @@ export class Prediction {
     }
 
     const combo = this.state.combo;
-    if (input.attack && tryBasicAttack(this.fx, this.state, input, this.map)) {
+    if (input.attack && tryBasicAttack(this.fx, this.state, input, this.map, basicHint(input, this.state))) {
       const cast = this.state.cast;
       if (cast) {
         this.bindCid(cast.castId, input.acid);
@@ -259,7 +268,7 @@ export class Prediction {
       if (input.cast && (cid === undefined || !this.rejected.has(cid))) {
         tryCast(fx, s, input.cast, this.map);
       }
-      if (input.attack) tryBasicAttack(fx, s, input, this.map);
+      if (input.attack) tryBasicAttack(fx, s, input, this.map, basicHint(input, s));
       stepPlayer(fx, s, input, this.map, TICK_DT);
     }
 

@@ -112,7 +112,7 @@ Ramp khoảng cách: `giá trị = base + (đích − base) × min(d / over, 1)`
 - One-shot theo pha: clip `anim.windup` khi vào windup, `anim.active` khi vào active; `timeScale = clipDuration / phaseDuration`, kẹp **0,9–2,4** để đòn không bị cắt giữa chừng.
 - Đánh thường: `anim.steps[]` đổi clip theo nhịp combo (xem từng kit).
 - Procedural: `anim.spin` (whirl xoay 720°/s), `anim.arc` (leap nhấc model theo sin, cao 3m).
-- Hit flinch: clip `Hit_Chest`/`Hit_Knockback`; chết: `Death01` full-body.
+- Trúng đòn: không phát clip flinch và không có phản hồi làm khựng (không hitstop/chớp/giật lùi); chỉ VFX máu toé (hạt đỏ). Chết: `Death01` full-body.
 
 ### 2.3 VFX engine
 
@@ -482,7 +482,7 @@ Web Audio tổng hợp hoàn toàn, không file:
 ### Đợt 1 — cảm giác đánh hiện tại
 
 - Đánh thường: 4 nhịp, không hồi chiêu/GCD, chu kỳ 0,4–0,6s, buffer 0,25s, reset combo 1s, windup 0,08–0,12s.
-- Hitstop hiển thị 50ms (nhịp 4: 80ms) chỉ scale dt của `world.update`; simulation vẫn chạy. Địch chớp trắng 80/120ms, giật lùi bằng offset hiển thị, heavy thêm rung camera.
+- Trúng đòn: chỉ VFX máu toé; không hitstop, không chớp trắng, không giật lùi nên không làm khựng animation khi đang chạy/combo.
 - Mỗi nhịp có vệt vũ khí riêng; số hạt vụn giảm ~50%; SFX tách lớp vung (`basic`) và trúng (`impact`), heavy trầm và to hơn.
 - Tap skill tự nhắm địch gần nhất; giữ–kéo chuột (PC) hoặc kéo trên màn hình (mobile) để tự chỉnh điểm/hướng.
 - Trạng thái: CHOÁNG (vòng trắng + chữ), ĐỊNH (vòng xanh + chữ), DR vàng, Bị Thương đỏ, Tê Liệt xanh; Túy Ảnh có aura cam + bướm duy trì; “NÉ” chỉ khi né thật.

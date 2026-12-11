@@ -53,7 +53,7 @@ Mọi đòn (kể cả đánh thường) chạy theo timeline 3 pha:
 |---|---|
 | `windup` | Khóa di chuyển và hành động. **Bị choáng thì hủy cast**, không mất hồi chiêu. Có vòng cảnh báo mảnh, mờ dưới đất. |
 | `active` | Gây sát thương theo các mốc `at` trong timeline. Mặc định khóa di chuyển; kỹ năng có `activeSpeed`/`travel` thì di chuyển được. |
-| `recovery` | Di chuyển sẽ hủy phần còn lại (trừ kỹ năng `keepRecovery`). |
+| `recovery` | Đánh thường chỉ khóa di chuyển trong windup + active; vào recovery thì di chuyển được và cắt phần thu đòn. Kỹ năng bị di chuyển hủy phần còn lại (trừ kỹ năng `keepRecovery`). |
 
 - **Hồi chiêu chung (GCD) 0,3s** sau khi bất kỳ đòn nào vào pha active.
 - **Cooldown tính từ đầu pha active**, không phải lúc bấm.
@@ -88,7 +88,7 @@ Ramp theo khoảng cách: `giá trị = base + (đích − base) × min(d / rang
 
 ### Đánh thường — combo vũ khí
 
-Đánh thường **không phải skill**: không hồi chiêu, không GCD. Mỗi lần bấm ra một đòn; giữ nút thì combo 4 nhịp tự lặp: **3 nhịp đầu rất nhanh**, **nhịp 4 tụ lực** rồi tung đòn nặng; bấm sớm trong 0,25s được nhớ để nối nhịp sau. Ngừng 1s thì về nhịp 1. Đứng lại khi vung; sau khi trúng có thể di chuyển hoặc bấm skill để cắt phần thu đòn, nhưng nhịp sau không bao giờ bắt đầu sớm hơn **chu kỳ** của nhịp trước. Tự quay mặt về địch gần nhất trong tầm; không có địch thì đánh theo hướng nhìn. Ba nhịp nhanh có windup 0,05–0,07s, active 0,04–0,05s; nhịp cuối tụ lực 0,30–0,36s, active 0,06–0,07s.
+Đánh thường **không phải skill**: không hồi chiêu, không GCD. Mỗi lần bấm ra một đòn; giữ nút thì combo 4 nhịp tự lặp: **3 nhịp đầu rất nhanh**, **nhịp 4 tụ lực** rồi tung đòn nặng; bấm sớm trong 0,25s được nhớ để nối nhịp sau. Ngừng 1s thì về nhịp 1. Khóa di chuyển trong windup + active (rất ngắn ở 3 nhịp nhanh, dài hơn ở nhịp tụ lực); sau khi trúng, recovery có thể bị cắt bằng cách di chuyển, nhưng nhịp sau không bao giờ bắt đầu sớm hơn **chu kỳ** của nhịp trước nên không có nhịp nhanh hơn khi di chuyển. Đánh thường cần mục tiêu còn sống, trong tầm và nhìn thấy; không có thì nút không làm gì, còn khi có thì tự quay mặt về địch gần nhất trong tầm. Ba nhịp nhanh có windup 0,05–0,07s, active 0,04–0,05s; nhịp cuối tụ lực 0,30–0,36s, active 0,06–0,07s.
 
 | Vũ khí | Tầm | 3 nhịp nhanh | Nhịp cuối | Sát thương nhịp 1–4 (% ATK) |
 |---|---|---|---|---|

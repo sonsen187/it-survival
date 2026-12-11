@@ -20,7 +20,7 @@ Trong browser, **client là untrusted**: người chơi luôn mở được DevT
 | Wallhack / zoom | AOI 72m cho player/effect/loot/hit; self luôn gửi; stealth ẩn; kill/zone global | `server/index.ts` |
 | Sửa damage/cooldown | Toàn bộ tính trong sim server | `packages/sim` |
 | Cast vượt tầm | Server kẹp điểm cast theo `range` | `abilities.ts` `tryCast` |
-| Basic target giả | `targetId` chỉ dùng nếu còn sống, trong tầm, có LoS; nếu không tự chọn | `abilities.ts` `tryBasicAttack` |
+| Basic target giả | `targetId` chỉ dùng nếu còn sống, trong tầm, có LoS; không hợp lệ hoặc thiếu mục tiêu thì **từ chối đòn** (không đánh theo hướng ngắm) | `abilities.ts` `tryBasicAttack` |
 | Bắn xuyên tường | Projectile dừng khi vào box; melee/basic kiểm tra `segmentBlocked` | `abilities.ts`, `collision.ts` |
 | Tên chứa HTML/XSS | Sanitize `< > & " '` + control char, cắt 24; kết quả render bằng `textContent`/DOM | `server/index.ts`, `client/main.ts` |
 | Lộ debug ở production | `__m0`, `__practice`, `?lag`, `?cam`, `?fps` chỉ DEV; `sourcemap: false` | `client/main.ts`, `net.ts`, `render.ts`, `vite.config.ts` |

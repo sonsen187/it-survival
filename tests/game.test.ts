@@ -4,6 +4,7 @@ import {
   GCD,
   KITS,
   KIT_IDS,
+  PLAYER_RADIUS,
   TICK_DT,
   TICK_RATE,
   createPlayer,
@@ -297,12 +298,54 @@ describe('basic attacks (weapon combo)', () => {
     stepActor(m, a, Math.ceil(timing.timeline.windup * TICK_RATE) + 1);
     assert.equal(a.cast?.phase, 'active');
     stepActor(m, a, Math.ceil(timing.timeline.active * TICK_RATE));
-    // cancel recovery instantly by moving, then try again before the cycle
+    assert.equal(a.cast?.phase, 'recovery');
+    // moving after the hit cuts the recovery tail instantly
     stepPlayer(m, a, input(a, { moveX: 0, moveZ: 1 }), MAP);
     assert.equal(a.cast, null);
     assert.equal(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP), false);
     while (a.atkCd > 0) stepPlayer(m, a, input(a), MAP);
     assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 5, aimZ: 0 }, MAP));
+  });
+
+  it('keeps the weapon cadence while moving after the hit', () => {
+    const kit = KITS.thai_hu_kiem_tong;
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 5 }]);
+    const [a, t] = m.players;
+    const x0 = a.x;
+    const z0 = a.z;
+    const starts: number[] = [];
+    let seen = 0;
+
+    for (let i = 0; i < 60; i++) {
+      const q = new Map<string, PlayerInput[]>([
+        [a.id, [{ ...input(a), attack: true, targetId: t.id, moveX: 1, aimX: 1, aimZ: 0 }]],
+        [t.id, [input(t)]],
+      ]);
+      stepMatch(m, q, MAP, { zone: false, loot: false, end: false });
+      if (a.cast && a.cast.castId !== seen) {
+        seen = a.cast.castId;
+        starts.push(i);
+      }
+    }
+
+    const expected: number[] = [];
+    for (let tick = 0, step = 0; tick < 60; ) {
+      expected.push(tick);
+      tick += Math.ceil(kit.basic.steps[step].cycle * TICK_RATE);
+      step = (step + 1) % kit.basic.steps.length;
+    }
+    assert.deepEqual(starts, expected, 'basics re-arm on the weapon cycle');
+
+    const elapsed = 60 * TICK_DT;
+    const travelled = Math.hypot(a.x - x0, a.z - z0);
+    assert.ok(
+      travelled > kit.speed * elapsed * 0.25,
+      `moving cuts recovery, so the caster runs between hits (travelled ${travelled} of ${kit.speed * elapsed})`,
+    );
+    assert.ok(
+      travelled < kit.speed * elapsed * 0.85,
+      `the swing still shortens movement, no full-speed kiting (travelled ${travelled} of ${kit.speed * elapsed})`,
+    );
   });
 
   it('lets a skill cut the basic recovery tail', () => {
@@ -518,11 +561,41 @@ describe('Thái Hư Kiếm Tông', () => {
   });
 
   it('basic sword projectile misses beyond its range', () => {
-    const m = arena([{ kit: 'thai_hu_kiem_tong' },     { kit: 'thai_hu_kiem_tong', x: 14.5 }]);
+    const m = arena([{ kit: 'thai_hu_kiem_tong' }, { kit: 'thai_hu_kiem_tong', x: 10 }]);
     const [a, t] = m.players;
-    assert.ok(tryBasicAttack(m, a, { ...input(a), attack: true, aimX: 14.5, aimZ: 0 }, MAP));
+    assert.ok(
+      tryBasicAttack(m, a, { ...input(a), attack: true, targetId: t.id, aimX: 10, aimZ: 0 }, MAP),
+    );
+    // Windup complete: the qi slash is airborne toward where the target stood.
+    stepActor(m, a, Math.ceil(KITS.thai_hu_kiem_tong.basic.steps[0].timeline.windup * TICK_RATE));
+    assert.equal(a.cast?.phase, 'active');
+    t.x = 20; // out past the projectile's 11m reach before it lands
     stepActor(m, a, 40);
     assert.equal(t.hp, 1000);
+  });
+
+  it('basic attack needs a live target in range', () => {
+    const lone = arena([{ kit: 'thai_hu_kiem_tong' }]);
+    const solo = lone.players[0];
+    assert.equal(
+      tryBasicAttack(lone, solo, { ...input(solo), attack: true, aimX: 10 }, MAP),
+      false,
+      'aim alone does not fire a swing',
+    );
+    assert.equal(solo.cast, null);
+
+    const range = KITS.thai_hu_kiem_tong.basic.range;
+    const m = arena([
+      { kit: 'thai_hu_kiem_tong' },
+      { kit: 'thai_hu_kiem_tong', x: range + PLAYER_RADIUS + 0.5 },
+    ]);
+    const [a, t] = m.players;
+    assert.equal(
+      tryBasicAttack(m, a, { ...input(a), attack: true, targetId: t.id, aimX: t.x, aimZ: 0 }, MAP),
+      false,
+      'a target just outside basic reach is rejected',
+    );
+    assert.equal(a.cast, null);
   });
 
   it('Kinh Hồng Phi Kiếm clamps to 12m, deals 180% ATK and can stun', () => {
@@ -1095,6 +1168,7 @@ describe('prediction reconcile', () => {
       aimX: 0,
       aimZ: 1,
       attack: true,
+      targetId: 'dummy',
       acid: 77,
     });
     assert.equal(cast?.kind, 'basic');

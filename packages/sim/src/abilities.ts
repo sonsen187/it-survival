@@ -230,11 +230,19 @@ export function tryCast(
   return true;
 }
 
+/** Target the client suggests when its prediction scratch state has no enemies. */
+export interface BasicAttackHint {
+  id: string;
+  x: number;
+  z: number;
+}
+
 export function tryBasicAttack(
   state: MatchState,
   p: PlayerState,
   input: PlayerInput,
   map: MapData,
+  hint?: BasicAttackHint,
 ): boolean {
   if (!p.alive || p.stunTicks > 0 || p.swapTicks > 0) return false;
   // Basics are not skills: no GCD, and the only gate is the weapon cycle.
@@ -244,7 +252,7 @@ export function tryBasicAttack(
   const basic = kit.basic;
   const limit = basic.range + PLAYER_RADIUS;
 
-  let target: PlayerState | undefined;
+  let target: { id: string; x: number; z: number } | undefined;
   const named = findPlayer(state, input.targetId);
   if (named && visible(p, named, map)) {
     if (distance(p.x, p.z, named.x, named.z) <= limit) target = named;
@@ -252,22 +260,12 @@ export function tryBasicAttack(
   if (!target) {
     target = nearestVisible(state, p, limit, map);
   }
+  if (!target) target = hint;
+  if (!target) return false;
 
-  let tx: number;
-  let tz: number;
-  if (target) {
-    tx = target.x;
-    tz = target.z;
-    p.yaw = Math.atan2(tx - p.x, tz - p.z);
-  } else {
-    const ax = p.x + (input.aimX - p.x);
-    const az = p.z + (input.aimZ - p.z);
-    if (Math.hypot(ax - p.x, az - p.z) > 1e-3) {
-      p.yaw = Math.atan2(ax - p.x, az - p.z);
-    }
-    tx = p.x + Math.sin(p.yaw) * basic.range;
-    tz = p.z + Math.cos(p.yaw) * basic.range;
-  }
+  const tx = target.x;
+  const tz = target.z;
+  p.yaw = Math.atan2(tx - p.x, tz - p.z);
 
   const castId =
     p.nextCastId++ * (state.players.length || 1) + Math.max(0, state.players.indexOf(p));
@@ -278,7 +276,7 @@ export function tryBasicAttack(
   p.cast.ticks = ticks(timing.timeline.windup);
   p.cast.x = tx;
   p.cast.z = tz;
-  p.cast.targetId = target?.id;
+  p.cast.targetId = target.id;
   p.cast.step = step;
   p.cast.cid = input.acid;
   if (basic.comboReset > 0) p.comboTicks = ticks(basic.comboReset);

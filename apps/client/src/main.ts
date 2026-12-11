@@ -872,9 +872,8 @@ function resolveCombat(
       combat.attack = td <= range + ATTACK_SLACK;
       if (combat.attack) combat.targetId = targetId;
     }
-  } else {
-    combat.attack = true;
   }
+  // Holding attack with no target inside range + ATTACK_LEASH does nothing.
 
   return combat;
 }

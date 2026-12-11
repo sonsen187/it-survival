@@ -32,10 +32,10 @@
 - Bỏ hồi chiêu/GCD của đánh thường; chỉ còn **chu kỳ combo**.
 - 4 nhịp riêng biệt, buffer **0,25 s**, ngừng **1 s** về nhịp 1.
 - Chống huỷ đòn: nhịp sau không bắt đầu sớm hơn `cycle` tính từ đầu nhịp trước.
-- Đứng lại khi vung; sau khi trúng được di chuyển hoặc cast để cắt recovery.
-- Tự quay mặt về địch gần nhất trong tầm; không có địch thì theo hướng aim.
+- Khóa di chuyển lúc vung (windup + active); sau khi trúng được di chuyển để cắt recovery, hoặc cast để cắt recovery (xem 2.9).
+- Tự quay mặt về địch gần nhất trong tầm; không có địch thì không ra đòn.
 - Windup 0,08–0,12 s, active 0,05 s.
-- Hitstop hiển thị 50 ms (nhịp 4: 80 ms), không dừng simulation; địch chớp trắng, giật lùi, rung camera nhịp 4.
+- Trúng đòn chỉ còn VFX máu toé; không hitstop, không chớp trắng, không giật lùi — đang chạy hay đang combo đều không bị khựng.
 - SFX tách lớp vung/trúng; thân kiếm có vệt theo quỹ đạo.
 
 Số liệu combo hiện tại (`packages/sim/src/kits.ts`):
@@ -133,7 +133,7 @@ Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ 
 - Nhân vật xoay theo `yaw` từ sim (nên 8 hướng là quay người, không dùng clip strafe), nghiêng vào cua gắt.
 - Vũ khí procedural gắn `hand_r`/`hand_l`: kiếm phải; chùy cả hai; găng tay lửa cả hai.
 - Model scale theo bbox về ~1,75 m, feet ở y≈0; `barY` lấy từ bbox.
-- Hit/death/pickup dùng clip mới; bỏ additive flinch của KayKit.
+- Trúng đòn không phát clip flinch và không có phản hồi làm khựng nhân vật (chỉ VFX máu toé); death/pickup dùng clip mới.
 - VFX/SFX/status bar/telegraph giữ nguyên hệ cũ.
 
 ### 2.5 Di chuyển
@@ -171,6 +171,14 @@ Chùy/hỏa **chưa có animation set riêng**; đây là placeholder có chủ 
 - Toàn bộ kit: vòng tầm/ngắm/khóa/trạng thái và vành hiệu ứng chuyển sang mảnh, mờ, alpha thấp (`RingGeometry` ≈1,2% hoặc texture mềm); vành sân lửa dùng torus tube 0,015; giữ nguyên vòng bo.
 - Kim Thân: chuông dựng bằng `LatheGeometry` (thân loe, quai, núm, quả lắc), scale-in; vành chuông mảnh 0,015; bỏ hạt vàng phát mỗi frame.
 - Vẫn **chưa có animation set chùy riêng**: clip wuxia là placeholder; khác biệt đến từ rig xoay/nâng chùy và VFX.
+
+### 2.9 Sửa cảm giác đánh thường (2026-12-11)
+
+- Đánh thường cần mục tiêu còn sống, trong tầm và nhìn thấy; không có mục tiêu thì bấm không ra đòn (bỏ kiểu vung theo hướng ngắm).
+- Chỉ khóa di chuyển trong windup + active; vào recovery thì di chuyển được để cắt phần thu đòn, và nhịp đánh vẫn đúng chu kỳ combo, không nhanh hơn khi đang chạy.
+- Đang chạy mà đánh xong thì loop chạy tiếp tục từ frame hiện tại thay vì tua về frame 0, hết giật animation di chuyển.
+- Bỏ toàn bộ phản hồi trúng đòn gây khựng: không clip flinch, không hitstop, không chớp trắng, không giật lùi; khi trúng chỉ còn VFX máu toé, nên đang chạy hoặc đang combo không bị đơ.
+- Sửa action mạng gắn nhầm animation: đòn đánh/kỹ năng của địch gần (≤4m) từng phát trên model của mình do `actorAt` ưu tiên nhân vật local; giờ `remoteAction` dùng thẳng visual của chủ action.
 
 ---
 

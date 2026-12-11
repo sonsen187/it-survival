@@ -229,6 +229,8 @@ function advanceCast(
     p.cast = null;
     return false;
   }
+  // Moving cuts the recovery tail of any cast without keepRecovery. Basics
+  // root only through windup + active, then the player can run again.
   if ((input.moveX !== 0 || input.moveZ !== 0) && !move?.keepRecovery) {
     p.cast = null;
     return false;
